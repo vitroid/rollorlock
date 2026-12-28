@@ -1,0 +1,865 @@
+(function () {
+  'use strict';
+
+  const E = window.LockNRollEngine;
+  const Sound = window.LockNRollSound;
+
+  const BEST_SCORE_KEY = 'locknroll_best_score';
+  const COLOR_SYMBOLS = {
+    red: '●',
+    blue: '▲',
+    green: '■',
+    yellow: '◆',
+  };
+  const COLOR_LABELS = {
+    red: '赤',
+    blue: '青',
+    green: '緑',
+    yellow: '黄',
+  };
+  const DRAG_THRESHOLD_PX = 6;
+  const CLEAR_ANIM_MS = 420;
+
+  let state = E.createGameState();
+  let bestScore = loadBestScore();
+  let selection = null; // { kind: 'tray', index } | { kind: 'joker' }
+  let isAnimating = false;
+  let rollInIds = new Set();
+  let hoveredGroupCells = null;
+  let historyEntries = [];
+  let toastTimer = null;
+  let dragState = null;
+
+  // DOM references
+  const scoreValueEl = document.getElementById('score-value');
+  const bestValueEl = document.getElementById('best-value');
+  const turnValueEl = document.getElementById('turn-value');
+  const btnRules = document.getElementById('btn-rules');
+  const btnSound = document.getElementById('btn-sound');
+  const soundIconEl = document.getElementById('sound-icon');
+  const soundLabelEl = document.getElementById('sound-label');
+  const btnRestart = document.getElementById('btn-restart');
+  const jokerSlotsEl = document.getElementById('joker-slots');
+  const jokerProgressLabelEl = document.getElementById('joker-progress-label');
+  const jokerProgressNumbersEl = document.getElementById('joker-progress-numbers');
+  const jokerProgressBarEl = document.getElementById('joker-progressbar');
+  const jokerProgressFillEl = document.getElementById('joker-progress-fill');
+  const boardGridEl = document.getElementById('board-grid');
+  const toastBannerEl = document.getElementById('toast-banner');
+  const previewChipsEl = document.getElementById('preview-chips');
+  const previewTotalEl = document.getElementById('preview-total');
+  const trayPanelEl = document.getElementById('tray-panel');
+  const trayHintEl = document.getElementById('tray-hint');
+  const diceTrayEl = document.getElementById('dice-tray');
+  const btnResetTurn = document.getElementById('btn-reset-turn');
+  const btnLockRoll = document.getElementById('btn-lock-roll');
+  const primeCheatsheetEl = document.getElementById('prime-cheatsheet');
+  const historyListEl = document.getElementById('history-list');
+  const rulesDialog = document.getElementById('rules-dialog');
+  const rulesComboTbody = document.getElementById('rules-combo-tbody');
+  const gameoverDialog = document.getElementById('gameover-dialog');
+  const gameoverNewBestEl = document.getElementById('gameover-new-best');
+  const gameoverScoreEl = document.getElementById('gameover-score');
+  const goBestEl = document.getElementById('go-best');
+  const goTurnsEl = document.getElementById('go-turns');
+  const goClearedEl = document.getElementById('go-cleared');
+  const goBestTurnEl = document.getElementById('go-best-turn');
+
+  function loadBestScore() {
+    try {
+      const raw = Number(localStorage.getItem(BEST_SCORE_KEY));
+      return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function saveBestScore(val) {
+    bestScore = val;
+    try {
+      localStorage.setItem(BEST_SCORE_KEY, String(val));
+    } catch (_) {
+      // ignore storage errors
+    }
+  }
+
+  function showToast(msg, duration = 2000) {
+    toastBannerEl.textContent = msg;
+    toastBannerEl.classList.add('visible');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastBannerEl.classList.remove('visible');
+    }, duration);
+  }
+
+  function createDieElement(die, options = {}) {
+    const el = document.createElement('div');
+    el.className = 'die';
+    if (die.isJoker) {
+      el.classList.add('die-joker');
+      el.setAttribute('aria-label', 'ジョーカー');
+    } else {
+      el.classList.add(`die-${die.color}`);
+      el.setAttribute('aria-label', `${COLOR_LABELS[die.color]}の${die.value}`);
+    }
+
+    if (options.locked) {
+      el.classList.add('is-locked');
+    } else if (options.unlocked) {
+      el.classList.add('is-unlocked');
+    }
+    if (options.selected) {
+      el.classList.add('selected');
+    }
+    if (options.rollIn) {
+      el.classList.add('roll-in');
+    }
+
+    if (!die.isJoker) {
+      const sym = document.createElement('span');
+      sym.className = 'die-symbol';
+      sym.setAttribute('aria-hidden', 'true');
+      sym.textContent = COLOR_SYMBOLS[die.color];
+      el.appendChild(sym);
+    }
+
+    const val = document.createElement('span');
+    val.className = 'die-value';
+    val.textContent = die.isJoker ? '★' : String(die.value);
+    el.appendChild(val);
+
+    return el;
+  }
+
+  function ensureValidSelection() {
+    if (selection) {
+      if (selection.kind === 'joker' && state.jokers <= 0) {
+        selection = null;
+      } else if (selection.kind === 'tray' && selection.index >= state.tray.length) {
+        selection = null;
+      }
+    }
+    if (!selection && state.tray.length > 0 && E.countEmptyCells(state.board) > 0) {
+      selection = { kind: 'tray', index: 0 };
+    }
+  }
+
+  function buildStaticReferences() {
+    // Sidebar Prime Combo cheatsheet
+    const primeExamples = [
+      { id: 'same_color_quad', dice: [['red', 2], ['red', 2], ['red', 2], ['red', 2]] },
+      { id: 'same_color_straight', dice: [['blue', 1], ['blue', 2], ['blue', 3], ['blue', 4]] },
+      { id: 'four_color_quad', dice: [['red', 3], ['blue', 3], ['green', 3], ['yellow', 3]] },
+      { id: 'four_color_straight', dice: [['red', 1], ['blue', 2], ['green', 3], ['yellow', 4]] },
+    ];
+    primeCheatsheetEl.innerHTML = '';
+    primeExamples.forEach((ex) => {
+      const def = E.COMBO_BY_ID[ex.id];
+      const li = document.createElement('li');
+      li.className = 'prime-item';
+
+      const info = document.createElement('div');
+      info.className = 'prime-info';
+      const name = document.createElement('span');
+      name.className = 'prime-name';
+      name.textContent = def.name;
+      const row = document.createElement('div');
+      row.className = 'mini-dice-row';
+      ex.dice.forEach(([c, v]) => {
+        const md = document.createElement('span');
+        md.className = `mini-die mini-${c}`;
+        md.textContent = String(v);
+        row.appendChild(md);
+      });
+      info.appendChild(name);
+      info.appendChild(row);
+
+      const pts = document.createElement('span');
+      pts.className = 'prime-pts';
+      pts.textContent = `+${def.basePoints}`;
+
+      li.appendChild(info);
+      li.appendChild(pts);
+      primeCheatsheetEl.appendChild(li);
+    });
+
+    // Rules modal table
+    rulesComboTbody.innerHTML = '';
+    E.COMBO_DEFS.forEach((def) => {
+      const tr = document.createElement('tr');
+      const tdName = document.createElement('td');
+      tdName.textContent = def.name;
+      tdName.style.fontWeight = '700';
+
+      const tdCond = document.createElement('td');
+      tdCond.textContent = def.description;
+
+      const tdPts = document.createElement('td');
+      tdPts.className = 'pts-cell';
+      tdPts.textContent = `${def.basePoints}点`;
+
+      const tdClr = document.createElement('td');
+      if (def.clears) {
+        const b = document.createElement('span');
+        b.className = 'badge-clear';
+        b.textContent = '消去';
+        tdClr.appendChild(b);
+      } else {
+        tdClr.textContent = '残る';
+        tdClr.style.color = '#94a3b8';
+      }
+
+      tr.append(tdName, tdCond, tdPts, tdClr);
+      rulesComboTbody.appendChild(tr);
+    });
+  }
+
+  function updateSoundUI() {
+    const muted = Sound.isMuted();
+    btnSound.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    btnSound.setAttribute('aria-label', muted ? '効果音 OFF' : '効果音 ON');
+    soundIconEl.textContent = muted ? '✕' : '♪';
+    soundLabelEl.textContent = muted ? '音 OFF' : '音 ON';
+  }
+
+  function updateBoardGroupHighlights() {
+    const evalResult = E.evaluateBoard(state.board);
+    const primeCells = new Set();
+    const standardCells = new Set();
+    evalResult.matches.forEach(({ group, combo }) => {
+      const target = combo.clears ? primeCells : standardCells;
+      group.cells.forEach((idx) => target.add(idx));
+    });
+
+    const cells = boardGridEl.querySelectorAll('.board-cell');
+    cells.forEach((cellEl, idx) => {
+      cellEl.classList.toggle('highlight-prime', primeCells.has(idx));
+      cellEl.classList.toggle('highlight-standard', !primeCells.has(idx) && standardCells.has(idx));
+      cellEl.classList.toggle('hover-group', Boolean(hoveredGroupCells && hoveredGroupCells.includes(idx)));
+    });
+  }
+
+  function render() {
+    ensureValidSelection();
+
+    // Header stats
+    scoreValueEl.textContent = String(state.score);
+    bestValueEl.textContent = String(Math.max(bestScore, state.score));
+    turnValueEl.textContent = String(state.turn);
+
+    // Joker bar
+    jokerSlotsEl.innerHTML = '';
+    for (let i = 0; i < E.MAX_JOKERS; i++) {
+      const hasJoker = i < state.jokers;
+      const isSelected = hasJoker && selection && selection.kind === 'joker' && i === state.jokers - 1;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `joker-slot ${hasJoker ? 'has-joker' : 'is-empty'}${isSelected ? ' selected' : ''}`;
+      btn.textContent = hasJoker ? '★' : '☆';
+      btn.disabled = !hasJoker || state.gameOver || isAnimating;
+      btn.setAttribute('aria-label', hasJoker ? 'ジョーカーを選択' : '空きジョーカー枠');
+      if (hasJoker) {
+        btn.addEventListener('pointerdown', (e) => startPointerInteraction(e, { kind: 'joker' }, btn));
+      }
+      jokerSlotsEl.appendChild(btn);
+    }
+
+    const jp = E.getJokerProgress(state);
+    if (jp.isMax) {
+      jokerProgressLabelEl.textContent = 'MAX（超過で +200点）';
+    } else {
+      jokerProgressLabelEl.textContent = '次のジョーカー';
+    }
+    jokerProgressNumbersEl.textContent = `${jp.current} / ${jp.next}`;
+    const pct = Math.round(jp.ratio * 100);
+    jokerProgressBarEl.setAttribute('aria-valuenow', String(pct));
+    jokerProgressFillEl.style.width = `${pct}%`;
+
+    // Board
+    boardGridEl.innerHTML = '';
+    for (let i = 0; i < E.BOARD_CELLS; i++) {
+      const cellData = state.board[i];
+      const cellEl = document.createElement('div');
+      cellEl.className = `board-cell ${cellData ? 'is-occupied' : 'is-empty'}`;
+      cellEl.dataset.cellIndex = String(i);
+      cellEl.setAttribute('role', 'gridcell');
+
+      if (!cellData) {
+        cellEl.setAttribute('aria-label', `空きマス ${i + 1}`);
+        cellEl.addEventListener('click', () => handleEmptyCellClick(i));
+      } else {
+        const dieEl = createDieElement(cellData, {
+          locked: cellData.locked,
+          unlocked: !cellData.locked,
+        });
+        if (!cellData.locked) {
+          dieEl.addEventListener('pointerdown', (e) =>
+            startPointerInteraction(e, { kind: 'board', index: i }, dieEl)
+          );
+        }
+        cellEl.appendChild(dieEl);
+      }
+      boardGridEl.appendChild(cellEl);
+    }
+
+    // Live preview
+    const preview = E.evaluateBoard(state.board);
+    updateBoardGroupHighlights();
+    previewChipsEl.innerHTML = '';
+    if (preview.matches.length === 0) {
+      const ph = document.createElement('span');
+      ph.className = 'preview-placeholder';
+      ph.textContent =
+        E.countUnlockedDice(state.board) > 0
+          ? 'まだ役は成立していません'
+          : 'ダイスを配置すると成立する役が表示されます';
+      previewChipsEl.appendChild(ph);
+      previewTotalEl.textContent = '';
+    } else {
+      preview.matches.forEach(({ group, combo }) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = `preview-chip${combo.clears ? ' is-prime' : ''}`;
+        chip.textContent = `${combo.shortName} +${combo.points}`;
+        if (combo.clears) {
+          const clr = document.createElement('span');
+          clr.className = 'chip-clear';
+          clr.textContent = '消';
+          chip.appendChild(clr);
+        }
+        chip.title = `${group.label}: ${combo.name}${combo.jokerCount > 0 ? ` (★×${combo.jokerCount}で減額)` : ''}`;
+        chip.addEventListener('mouseenter', () => {
+          hoveredGroupCells = group.cells;
+          updateBoardGroupHighlights();
+        });
+        chip.addEventListener('mouseleave', () => {
+          hoveredGroupCells = null;
+          updateBoardGroupHighlights();
+        });
+        chip.addEventListener('focus', () => {
+          hoveredGroupCells = group.cells;
+          updateBoardGroupHighlights();
+        });
+        chip.addEventListener('blur', () => {
+          hoveredGroupCells = null;
+          updateBoardGroupHighlights();
+        });
+        previewChipsEl.appendChild(chip);
+      });
+
+      const total = preview.totalPoints + (preview.isAllClear ? E.ALL_CLEAR_BONUS : 0);
+      previewTotalEl.textContent = `+${total}点${preview.isAllClear ? ' ★全消去' : ''}`;
+    }
+
+    // Tray
+    diceTrayEl.innerHTML = '';
+    for (let i = 0; i < 4; i++) {
+      const slot = document.createElement('div');
+      slot.className = 'tray-slot';
+      const die = state.tray[i];
+      if (die) {
+        const isSelected = selection && selection.kind === 'tray' && selection.index === i;
+        const dieEl = createDieElement(die, {
+          selected: isSelected,
+          rollIn: rollInIds.has(die.id),
+        });
+        dieEl.setAttribute('role', 'button');
+        dieEl.setAttribute('tabindex', '0');
+        dieEl.addEventListener('pointerdown', (e) =>
+          startPointerInteraction(e, { kind: 'tray', index: i }, dieEl)
+        );
+        dieEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            selectSource({ kind: 'tray', index: i });
+          }
+        });
+        slot.appendChild(dieEl);
+
+        const keyBadge = document.createElement('span');
+        keyBadge.className = 'tray-slot-key';
+        keyBadge.setAttribute('aria-hidden', 'true');
+        keyBadge.textContent = String(i + 1);
+        slot.appendChild(keyBadge);
+      }
+      diceTrayEl.appendChild(slot);
+    }
+
+    // Action buttons & hint
+    const unlockedCount = E.countUnlockedDice(state.board);
+    const emptyCount = E.countEmptyCells(state.board);
+    const ready = E.canLockAndRoll(state);
+
+    btnResetTurn.disabled = unlockedCount === 0 || state.gameOver || isAnimating;
+    btnLockRoll.disabled = !ready || isAnimating;
+
+    if (state.gameOver) {
+      btnLockRoll.textContent = 'GAME OVER';
+      trayHintEl.textContent = 'リトライで再挑戦できます';
+    } else if (ready) {
+      btnLockRoll.textContent = 'LOCK & ROLL';
+      trayHintEl.textContent = 'Enter またはボタンで確定';
+    } else if (state.tray.length > 0 && emptyCount === 0) {
+      btnLockRoll.textContent = '盤面満杯';
+      trayHintEl.textContent = 'ジョーカー等で整理してください';
+    } else {
+      const remaining = Math.min(state.tray.length, emptyCount);
+      btnLockRoll.textContent = `あと ${remaining} 個配置`;
+      trayHintEl.textContent = 'タップまたはドラッグで配置';
+    }
+
+    // History
+    renderHistory();
+
+    // Clear rollIn flags after render so subsequent interactions don't re-animate
+    if (rollInIds.size > 0) {
+      rollInIds.clear();
+    }
+  }
+
+  function renderHistory() {
+    historyListEl.innerHTML = '';
+    if (historyEntries.length === 0) {
+      const empty = document.createElement('li');
+      empty.className = 'history-empty';
+      empty.textContent = 'まだ確定したターンはありません';
+      historyListEl.appendChild(empty);
+      return;
+    }
+    historyEntries.forEach((entry) => {
+      const li = document.createElement('li');
+      li.className = 'history-item';
+
+      const head = document.createElement('div');
+      head.className = 'history-item-head';
+      const turnSpan = document.createElement('span');
+      turnSpan.textContent = `Turn ${entry.turn}`;
+      const ptsSpan = document.createElement('span');
+      ptsSpan.className = `history-pts${entry.hasPrime ? ' is-prime' : ''}`;
+      ptsSpan.textContent = `+${entry.points}`;
+      head.append(turnSpan, ptsSpan);
+
+      const detail = document.createElement('div');
+      detail.className = 'history-detail';
+      detail.textContent = entry.summary;
+
+      li.append(head, detail);
+      historyListEl.appendChild(li);
+    });
+  }
+
+  function selectSource(source) {
+    Sound.unlock();
+    if (state.gameOver || isAnimating) return;
+    if (source.kind === 'joker' && state.jokers <= 0) return;
+    if (source.kind === 'tray' && source.index >= state.tray.length) return;
+    if (selection && selection.kind === source.kind && selection.index === source.index) {
+      selection = null;
+    } else {
+      selection = source;
+      Sound.select();
+    }
+    render();
+  }
+
+  function handleEmptyCellClick(cellIndex) {
+    Sound.unlock();
+    if (state.gameOver || isAnimating) return;
+    if (dragState && dragState.moved) return;
+
+    ensureValidSelection();
+    if (!selection) return;
+
+    let res;
+    if (selection.kind === 'joker') {
+      res = E.placeJoker(state, cellIndex);
+      if (res.ok) {
+        selection = null;
+        Sound.place();
+        render();
+      }
+    } else if (selection.kind === 'tray') {
+      const placedIdx = selection.index;
+      res = E.placeTrayDie(state, placedIdx, cellIndex);
+      if (res.ok) {
+        selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
+        Sound.place();
+        render();
+      }
+    }
+  }
+
+  function handleUnlockedBoardTap(cellIndex) {
+    Sound.unlock();
+    if (state.gameOver || isAnimating) return;
+    const res = E.returnUnlockedDie(state, cellIndex);
+    if (res.ok) {
+      Sound.returnDie();
+      if (!res.die.isJoker) {
+        selection = { kind: 'tray', index: state.tray.length - 1 };
+      }
+      render();
+    }
+  }
+
+  // Unified Pointer Events Drag & Drop + Tap
+  function startPointerInteraction(event, source, sourceEl) {
+    if (state.gameOver || isAnimating) return;
+    if (event.button !== undefined && event.button !== 0) return;
+
+    Sound.unlock();
+    event.preventDefault();
+
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const pointerId = event.pointerId;
+
+    let ghost = null;
+    let moved = false;
+    let currentDropCell = null;
+
+    const cleanupDrag = () => {
+      if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+      sourceEl.classList.remove('is-dragging-source');
+      if (currentDropCell) currentDropCell.classList.remove('drop-target');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    };
+
+    const getCellAtPoint = (x, y) => {
+      const el = document.elementFromPoint(x, y);
+      if (!el) return null;
+      return el.closest('.board-cell');
+    };
+
+    const isOverTrayOrOutsideBoard = (x, y) => {
+      const el = document.elementFromPoint(x, y);
+      if (!el) return true;
+      if (el.closest('#tray-panel')) return true;
+      if (el.closest('#joker-slots')) return true;
+      if (!el.closest('#board-grid')) return true;
+      return false;
+    };
+
+    const makeGhost = () => {
+      if (source.kind === 'joker') {
+        return createDieElement({ isJoker: true }, {});
+      }
+      if (source.kind === 'tray') {
+        const die = state.tray[source.index];
+        return die ? createDieElement(die, {}) : null;
+      }
+      if (source.kind === 'board') {
+        const die = state.board[source.index];
+        return die ? createDieElement(die, {}) : null;
+      }
+      return null;
+    };
+
+    dragState = { source, moved: false };
+
+    const onMove = (moveEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX) {
+        moved = true;
+        dragState.moved = true;
+        ghost = makeGhost();
+        if (ghost) {
+          ghost.classList.add('die-ghost');
+          document.body.appendChild(ghost);
+          sourceEl.classList.add('is-dragging-source');
+        }
+      }
+      if (moved && ghost) {
+        ghost.style.left = `${moveEvent.clientX}px`;
+        ghost.style.top = `${moveEvent.clientY}px`;
+        const cellEl = getCellAtPoint(moveEvent.clientX, moveEvent.clientY);
+        if (currentDropCell && currentDropCell !== cellEl) {
+          currentDropCell.classList.remove('drop-target');
+          currentDropCell = null;
+        }
+        if (cellEl) {
+          const idx = Number(cellEl.dataset.cellIndex);
+          const targetDie = state.board[idx];
+          const canDrop =
+            source.kind === 'board'
+              ? idx !== source.index && (!targetDie || !targetDie.locked)
+              : targetDie === null;
+          if (canDrop) {
+            cellEl.classList.add('drop-target');
+            currentDropCell = cellEl;
+          }
+        }
+      }
+    };
+
+    const onUp = (upEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
+      cleanupDrag();
+      const didMove = moved;
+      dragState = null;
+
+      if (!didMove) {
+        if (source.kind === 'board') {
+          handleUnlockedBoardTap(source.index);
+        } else {
+          selectSource(source);
+        }
+        return;
+      }
+
+      const cellEl = getCellAtPoint(upEvent.clientX, upEvent.clientY);
+      if (cellEl) {
+        const toIdx = Number(cellEl.dataset.cellIndex);
+        if (source.kind === 'tray') {
+          const res = E.placeTrayDie(state, source.index, toIdx);
+          if (res.ok) {
+            Sound.place();
+            selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
+            render();
+          }
+        } else if (source.kind === 'joker') {
+          const res = E.placeJoker(state, toIdx);
+          if (res.ok) {
+            Sound.place();
+            selection = null;
+            render();
+          }
+        } else if (source.kind === 'board') {
+          const res = E.moveUnlockedDie(state, source.index, toIdx);
+          if (res.ok) {
+            Sound.place();
+            render();
+          }
+        }
+      } else if (source.kind === 'board' && isOverTrayOrOutsideBoard(upEvent.clientX, upEvent.clientY)) {
+        handleUnlockedBoardTap(source.index);
+      }
+    };
+
+    const onCancel = () => {
+      cleanupDrag();
+      dragState = null;
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+
+  function handleResetTurn() {
+    Sound.unlock();
+    if (state.gameOver || isAnimating) return;
+    const res = E.resetTurnPlacements(state);
+    if (res.returnedCount > 0) {
+      Sound.returnDie();
+      selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
+      render();
+    }
+  }
+
+  function pushHistory(turnNumber, summary) {
+    const names = summary.evalResult.matches.map((m) => m.combo.shortName);
+    if (summary.isAllClear) names.push('ALL CLEAR +250');
+    if (summary.maxJokerBonusCount > 0) names.push(`★MAX +${summary.maxJokerBonusCount * E.MAX_JOKER_BONUS}`);
+    historyEntries.unshift({
+      turn: turnNumber,
+      points: summary.turnPoints,
+      hasPrime: summary.evalResult.clearedIndices.size > 0 || summary.isAllClear,
+      summary: names.length > 0 ? names.join(' / ') : '役なし（ロック）',
+    });
+    if (historyEntries.length > 25) historyEntries.pop();
+  }
+
+  function handleLockAndRoll() {
+    Sound.unlock();
+    if (isAnimating || !E.canLockAndRoll(state)) return;
+
+    const currentTurn = state.turn;
+    const preEval = E.evaluateBoard(state.board);
+    const hasClears = preEval.clearedIndices.size > 0;
+
+    if (hasClears) {
+      isAnimating = true;
+      btnLockRoll.disabled = true;
+      btnResetTurn.disabled = true;
+
+      // Animate clearing cells + floating score badges
+      const cells = boardGridEl.querySelectorAll('.board-cell');
+      preEval.clearedIndices.forEach((idx) => {
+        const dieEl = cells[idx] && cells[idx].querySelector('.die');
+        if (dieEl) dieEl.classList.add('is-clearing');
+      });
+
+      preEval.matches.forEach(({ group, combo }) => {
+        const anchorIdx = group.cells[0];
+        const cellEl = cells[anchorIdx];
+        if (cellEl) {
+          const badge = document.createElement('span');
+          badge.className = 'float-score';
+          badge.textContent = `+${combo.points}`;
+          cellEl.appendChild(badge);
+        }
+      });
+
+      if (preEval.isAllClear) {
+        Sound.allClear();
+        showToast(`ALL CLEAR! +${E.ALL_CLEAR_BONUS}点`, 2400);
+      } else {
+        Sound.clearPrime();
+      }
+
+      setTimeout(() => {
+        finalizeLockAndRoll(currentTurn);
+        isAnimating = false;
+        render();
+      }, CLEAR_ANIM_MS);
+    } else {
+      finalizeLockAndRoll(currentTurn);
+      render();
+    }
+  }
+
+  function finalizeLockAndRoll(turnNumber) {
+    const summary = E.lockAndRoll(state);
+    if (!summary.ok) return;
+
+    if (state.score > bestScore) {
+      saveBestScore(state.score);
+    }
+
+    pushHistory(turnNumber, summary);
+    rollInIds = new Set(summary.rolledDice.map((d) => d.id));
+    selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
+    hoveredGroupCells = null;
+
+    if (summary.jokersEarned > 0) {
+      Sound.jokerEarned();
+      showToast(`ジョーカー ★ ×${summary.jokersEarned} 獲得！`, 2200);
+    } else if (summary.maxJokerBonusCount > 0) {
+      Sound.jokerEarned();
+      showToast(`ジョーカーMAXボーナス +${summary.maxJokerBonusCount * E.MAX_JOKER_BONUS}点！`, 2200);
+    } else if (summary.evalResult.clearedIndices.size === 0 && summary.turnPoints > 0) {
+      Sound.score();
+      showToast(`+${summary.turnPoints}点`, 1200);
+    }
+
+    if (summary.gameOver) {
+      Sound.gameOver();
+      openGameOverDialog();
+    } else if (summary.evalResult.clearedIndices.size === 0) {
+      Sound.roll();
+    }
+  }
+
+  function openGameOverDialog() {
+    const isNewBest = state.score > 0 && state.score >= bestScore;
+    gameoverNewBestEl.hidden = !isNewBest;
+    gameoverScoreEl.textContent = String(state.score);
+    goBestEl.textContent = String(bestScore);
+    goTurnsEl.textContent = String(state.turn);
+    goClearedEl.textContent = String(state.totalCleared);
+    goBestTurnEl.textContent = String(state.bestTurnScore);
+    gameoverDialog.showModal();
+  }
+
+  function restartGame() {
+    Sound.unlock();
+    if (isAnimating) return;
+    state = E.createGameState();
+    historyEntries = [];
+    hoveredGroupCells = null;
+    selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
+    rollInIds = new Set(state.tray.map((d) => d.id));
+    Sound.roll();
+    render();
+  }
+
+  // Fallback for browsers without <dialog closedby="any"> (e.g., Safari)
+  function installDialogLightDismissFallback() {
+    if ('closedBy' in HTMLDialogElement.prototype) return;
+    const outside = (e, dialog) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    document.querySelectorAll('dialog[closedby="any"]').forEach((dialog) => {
+      let pressedOutside = false;
+      dialog.addEventListener('pointerdown', (e) => {
+        pressedOutside = outside(e, dialog);
+      });
+      dialog.addEventListener('pointerup', (e) => {
+        if (pressedOutside && outside(e, dialog)) dialog.close();
+        pressedOutside = false;
+      });
+    });
+  }
+
+  // Event listeners
+  btnRules.addEventListener('click', () => {
+    Sound.unlock();
+    rulesDialog.showModal();
+  });
+
+  btnSound.addEventListener('click', () => {
+    Sound.toggleMute();
+    updateSoundUI();
+    if (!Sound.isMuted()) {
+      Sound.unlock();
+      Sound.select();
+    }
+  });
+
+  btnRestart.addEventListener('click', () => {
+    if (state.score > 0 && !state.gameOver) {
+      if (!window.confirm('現在のゲームを終了して最初からやり直しますか？')) {
+        return;
+      }
+    }
+    restartGame();
+  });
+
+  btnResetTurn.addEventListener('click', handleResetTurn);
+  btnLockRoll.addEventListener('click', handleLockAndRoll);
+
+  gameoverDialog.addEventListener('close', () => {
+    const val = gameoverDialog.returnValue;
+    gameoverDialog.returnValue = '';
+    if (val === 'restart') {
+      restartGame();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (rulesDialog.open || gameoverDialog.open || isAnimating || state.gameOver) return;
+    const tag = e.target && e.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+    if (e.key >= '1' && e.key <= '4') {
+      const idx = Number(e.key) - 1;
+      if (idx < state.tray.length) {
+        selectSource({ kind: 'tray', index: idx });
+      }
+    } else if (e.key === 'j' || e.key === 'J') {
+      if (state.jokers > 0) {
+        selectSource({ kind: 'joker' });
+      }
+    } else if (e.key === 'z' || e.key === 'Z') {
+      handleResetTurn();
+    } else if ((e.key === 'Enter' || e.key === ' ') && tag !== 'BUTTON') {
+      if (E.canLockAndRoll(state)) {
+        e.preventDefault();
+        handleLockAndRoll();
+      }
+    }
+  });
+
+  // Init
+  buildStaticReferences();
+  updateSoundUI();
+  installDialogLightDismissFallback();
+  rollInIds = new Set(state.tray.map((d) => d.id));
+  render();
+})();

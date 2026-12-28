@@ -1,0 +1,29 @@
+# Lock 'n' Roll (4×4 Dice Puzzle)
+
+Classic iPhone 4×4 dice puzzle game playable directly in the browser (PC & mobile).
+
+## Play
+
+- https://vitroid.github.io/locknroll/
+
+## Features
+
+- 4×4 grid with 4 colors (Red, Blue, Green, Yellow) × numbers 1–4
+- All 20 scoring groups (4 rows, 4 cols, 2 diagonals, 9 overlapping 2×2 blocks, 4 corners)
+- All 12 combos including the 4 board-clearing Prime Combos
+- Joker wildcards (`★`) with milestone progress and max-Joker bonus
+- Drag-and-drop, tap-to-place, keyboard shortcuts (`1`–`4`, `J`, `Z`, `Enter`), Web Audio sound effects, and `localStorage` high score
+
+## Development & Tests
+
+No build step is required. Open `index.html` directly or serve locally:
+
+```bash
+python3 -m http.server 8765
+```
+
+Run unit tests (requires Node.js):
+
+```bash
+node --test tests/engine.test.js
+```

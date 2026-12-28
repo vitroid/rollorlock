@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0d1524">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23fb7185'/%3E%3Cstop offset='55%25' stop-color='%23ef4444'/%3E%3Cstop offset='100%25' stop-color='%23b91c1c'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='4' y='4' width='56' height='56' rx='14' fill='url(%23g)' stroke='%23fde047' stroke-width='3'/%3E%3Ccircle cx='17' cy='17' r='4' fill='%23fef08a'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-family='sans-serif' font-size='32' font-weight='900' fill='%23ffffff'%3E4%3C/text%3E%3C/svg%3E">
+  <title>Lock 'n' Roll — 4×4 ダイスパズル</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <h1 class="brand-title">LOCK ’N’ ROLL</h1>
+        <span class="brand-sub">4×4 DICE PUZZLE</span>
+      </div>
+
+      <div class="stats-row" aria-live="polite">
+        <div class="stat-pill stat-score">
+          <span class="stat-label">SCORE</span>
+          <span class="stat-value" id="score-value">0</span>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">BEST</span>
+          <span class="stat-value" id="best-value">0</span>
+        </div>
+        <div class="stat-pill stat-turn">
+          <span class="stat-label">TURN</span>
+          <span class="stat-value" id="turn-value">1</span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="btn-rules" aria-haspopup="dialog" aria-label="役・ルール" title="役・ルール">
+          <span aria-hidden="true">?</span>
+          <span class="btn-label">役・ルール</span>
+        </button>
+        <button type="button" class="icon-btn" id="btn-sound" aria-pressed="false" aria-label="効果音 ON" title="効果音 ON/OFF">
+          <span id="sound-icon" aria-hidden="true">♪</span>
+          <span class="btn-label" id="sound-label">音 ON</span>
+        </button>
+        <button type="button" class="icon-btn" id="btn-restart" aria-label="はじめから" title="はじめから">
+          <span aria-hidden="true">↻</span>
+          <span class="btn-label">リトライ</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="game-layout">
+      <section class="game-column" aria-label="ゲーム盤面">
+        <!-- Joker Bar -->
+        <div class="joker-bar">
+          <div class="joker-bank">
+            <span class="joker-bank-label">JOKER</span>
+            <div class="joker-slots" id="joker-slots" aria-label="ジョーカー一覧"></div>
+          </div>
+          <div class="joker-progress">
+            <div class="joker-progress-text">
+              <span id="joker-progress-label">次のジョーカー</span>
+              <strong id="joker-progress-numbers">0 / 250</strong>
+            </div>
+            <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="joker-progressbar">
+              <div class="progress-fill" id="joker-progress-fill"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4x4 Board -->
+        <div class="board-frame">
+          <div class="board-grid" id="board-grid" role="grid" aria-label="4×4 ゲーム盤面"></div>
+          <div class="toast-banner" id="toast-banner" aria-live="polite"></div>
+        </div>
+
+        <!-- Live Combo Preview -->
+        <div class="preview-bar" id="preview-bar" aria-live="polite">
+          <div class="preview-chips" id="preview-chips">
+            <span class="preview-placeholder">ダイスを配置すると成立する役がここに表示されます</span>
+          </div>
+          <div class="preview-total" id="preview-total"></div>
+        </div>
+
+        <!-- Tray & Action Bar -->
+        <div class="tray-panel" id="tray-panel">
+          <div class="tray-header">
+            <span class="tray-title">ROLL DICE</span>
+            <span class="tray-hint" id="tray-hint">タップまたはドラッグで配置</span>
+          </div>
+          <div class="tray-controls">
+            <div class="dice-tray" id="dice-tray" aria-label="今回のダイス"></div>
+            <div class="action-buttons">
+              <button type="button" class="btn-secondary" id="btn-reset-turn" disabled>戻す</button>
+              <button type="button" class="btn-primary" id="btn-lock-roll" disabled>あと 4 個配置</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Desktop Sidebar -->
+      <aside class="sidebar" aria-label="役リファレンスと履歴">
+        <section class="sidebar-card">
+          <h2 class="sidebar-heading">消える4大役 <span class="badge-clear">CLEAR</span></h2>
+          <p class="sidebar-sub">揃った4つのダイスが消えて空きマスに戻ります。</p>
+          <ul class="prime-list" id="prime-cheatsheet"></ul>
+        </section>
+
+        <section class="sidebar-card sidebar-history">
+          <h2 class="sidebar-heading">スコア履歴</h2>
+          <ol class="history-list" id="history-list">
+            <li class="history-empty">まだ確定したターンはありません</li>
+          </ol>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Rules & Scoring Modal -->
+  <dialog id="rules-dialog" class="modal-dialog" closedby="any" aria-labelledby="rules-title">
+    <div class="modal-header">
+      <h1 id="rules-title">遊び方・役一覧</h1>
+      <form method="dialog">
+        <button type="submit" class="modal-close" aria-label="閉じる">✕</button>
+      </form>
+    </div>
+    <div class="modal-body">
+      <section class="rules-section">
+        <h2>基本ルール</h2>
+        <ul class="rules-list">
+          <li>4色（赤・青・緑・黄）× 数字1〜4のダイスを <strong>4×4盤面</strong> に配置します。</li>
+          <li>毎ターン配られたダイスをすべて配置し、<strong>LOCK &amp; ROLL</strong> を押すと固定されて採点されます。</li>
+          <li>すでに固定（ロック）済みのダイスだけで構成されている役は再カウントされません。</li>
+          <li><strong>判定対象（全20グループ）</strong>：縦4列・横4列・斜め2本・2×2ブロック全9箇所・四隅1箇所。</li>
+          <li>全消去（盤面のダイスがすべて消滅）すると <strong>+250点</strong> のオールクリアボーナス！</li>
+          <li>空きマスがなくなるとゲームオーバーです（消える役が成立して空きができれば継続）。</li>
+        </ul>
+      </section>
+
+      <section class="rules-section">
+        <h2>ジョーカー（★）</h2>
+        <ul class="rules-list">
+          <li>累計スコアのマイルストーン（250 / 750 / 1500 / 2500 / 4000 / 6000…以降+2500ごと）で獲得できます（最大3個保持）。</li>
+          <li>どの色・どの数字としても扱えるワイルドカードですが、含まれる役の得点はジョーカー1個につき <strong>-25%</strong> になります。</li>
+          <li>3個保持した状態でさらにマイルストーンを達成すると <strong>+200点</strong> ボーナス。</li>
+          <li>キーボード操作：<code>1</code>〜<code>4</code> ダイス選択 / <code>J</code> ジョーカー選択 / <code>Z</code> 戻す / <code>Enter</code> 確定。</li>
+        </ul>
+      </section>
+
+      <section class="rules-section">
+        <h2>役・得点一覧</h2>
+        <div class="table-wrap">
+          <table class="combo-table">
+            <thead>
+              <tr>
+                <th>役名</th>
+                <th>条件</th>
+                <th>得点</th>
+                <th>消去</th>
+              </tr>
+            </thead>
+            <tbody id="rules-combo-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+    <div class="modal-footer">
+      <form method="dialog">
+        <button type="submit" class="btn-primary modal-ok" autofocus>閉じる</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Game Over Modal -->
+  <dialog id="gameover-dialog" class="modal-dialog modal-compact" closedby="closerequest" aria-labelledby="gameover-title">
+    <div class="modal-header">
+      <h1 id="gameover-title">GAME OVER</h1>
+    </div>
+    <div class="modal-body gameover-body">
+      <p class="gameover-new-best" id="gameover-new-best" hidden>NEW BEST SCORE!</p>
+      <div class="gameover-score-wrap">
+        <span class="gameover-score-label">FINAL SCORE</span>
+        <strong class="gameover-score" id="gameover-score">0</strong>
+      </div>
+      <div class="gameover-stats">
+        <div class="go-stat">
+          <span>ハイスコア</span>
+          <strong id="go-best">0</strong>
+        </div>
+        <div class="go-stat">
+          <span>ターン数</span>
+          <strong id="go-turns">1</strong>
+        </div>
+        <div class="go-stat">
+          <span>消去ダイス</span>
+          <strong id="go-cleared">0</strong>
+        </div>
+        <div class="go-stat">
+          <span>最大ターン点</span>
+          <strong id="go-best-turn">0</strong>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer gameover-footer">
+      <form method="dialog">
+        <button type="submit" value="close" class="btn-secondary">盤面を見る</button>
+        <button type="submit" value="restart" class="btn-primary" autofocus>もう一度遊ぶ</button>
+      </form>
+    </div>
+  </dialog>
+
+  <script src="js/engine.js"></script>
+  <script src="js/sound.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
