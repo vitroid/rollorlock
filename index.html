@@ -32,6 +32,10 @@
       </div>
 
       <div class="header-actions">
+        <button type="button" class="icon-btn" id="btn-auto" aria-pressed="false" aria-label="全自動プレイ開始" title="全自動プレイ (A)">
+          <span id="auto-icon" aria-hidden="true">🤖</span>
+          <span class="btn-label" id="auto-label">自動</span>
+        </button>
         <button type="button" class="icon-btn" id="btn-hint" aria-pressed="false" aria-label="ヒントを表示" title="確率評価ヒント (H)">
           <span aria-hidden="true">💡</span>
           <span class="btn-label">ヒント</span>
@@ -74,6 +78,19 @@
         <div class="board-frame">
           <div class="board-grid" id="board-grid" role="grid" aria-label="4×4 ゲーム盤面"></div>
           <div class="toast-banner" id="toast-banner" aria-live="polite"></div>
+        </div>
+
+        <!-- Auto-Play Control Banner -->
+        <div class="auto-banner" id="auto-banner" hidden aria-live="polite">
+          <span class="auto-status-text" id="auto-status-text">🤖 全自動プレイ中…</span>
+          <div class="auto-controls">
+            <div class="auto-speeds" role="group" aria-label="再生速度">
+              <button type="button" class="auto-speed-btn is-active" data-auto-speed="normal">通常</button>
+              <button type="button" class="auto-speed-btn" data-auto-speed="fast">高速</button>
+              <button type="button" class="auto-speed-btn" data-auto-speed="turbo">爆速</button>
+            </div>
+            <button type="button" class="auto-stop-btn" id="btn-auto-stop">停止</button>
+          </div>
         </div>
 
         <!-- Hint Explanation Banner -->
@@ -152,8 +169,9 @@
           <li>どの色・どの数字としても扱えるワイルドカードですが、含まれる役の得点はジョーカー1個につき <strong>-25%</strong> になります。</li>
           <li>空きマスだけでなく、盤面にあるダイス（ロック済み含む）の上にも重ねて上書き配置できます（確定前ならタップ／「戻す」で元のダイスに戻ります）。</li>
           <li>3個保持した状態でさらにマイルストーンを達成すると <strong>+200点</strong> ボーナス。</li>
-          <li>キーボード操作：<code>1</code>〜<code>4</code> ダイス選択 / <code>J</code> ジョーカー選択 / <code>H</code> ヒント表示 / <code>Z</code> 戻す / <code>Enter</code> 確定。</li>
+          <li>キーボード操作：<code>1</code>〜<code>4</code> ダイス選択 / <code>J</code> ジョーカー選択 / <code>H</code> ヒント表示 / <code>A</code> 全自動 / <code>Z</code> 戻す / <code>Enter</code> 確定。</li>
           <li><strong>ヒント（💡）</strong>：2手読みと次ロール確率評価に加え、ジョーカー（★）の上書き使用・上限活用・温存も含めておすすめを半透明ガイド表示します（自動配置はしません）。</li>
+          <li><strong>全自動（🤖）</strong>：ジョーカー込み2手読みAIが自動でプレイします（通常・高速・爆速の速度切替と途中停止に対応）。全自動を使ったゲームでは手動BESTスコアは上書きされません。</li>
         </ul>
       </section>
 
@@ -188,6 +206,7 @@
     </div>
     <div class="modal-body gameover-body">
       <p class="gameover-new-best" id="gameover-new-best" hidden>NEW BEST SCORE!</p>
+      <p class="gameover-auto-note" id="gameover-auto-note" hidden>🤖 全自動プレイ使用（手動BESTは保持されます）</p>
       <div class="gameover-score-wrap">
         <span class="gameover-score-label">FINAL SCORE</span>
         <strong class="gameover-score" id="gameover-score">0</strong>

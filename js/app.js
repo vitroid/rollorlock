@@ -20,6 +20,11 @@
   };
   const DRAG_THRESHOLD_PX = 6;
   const CLEAR_ANIM_MS = 420;
+  const AUTO_SPEEDS = {
+    normal: { placeDelay: 260, lockPause: 400, clearWait: CLEAR_ANIM_MS, nextTurnDelay: 300, sampleCount: 32 },
+    fast: { placeDelay: 80, lockPause: 120, clearWait: 180, nextTurnDelay: 90, sampleCount: 24 },
+    turbo: { placeDelay: 0, lockPause: 20, clearWait: 35, nextTurnDelay: 20, sampleCount: 16 },
+  };
 
   let state = E.createGameState();
   let bestScore = loadBestScore();
@@ -31,11 +36,23 @@
   let toastTimer = null;
   let dragState = null;
   let activeHint = null;
+  let autoRunning = false;
+  let autoSpeed = 'normal';
+  let autoTimer = null;
+  let autoStatusText = '';
+  let usedAutoInGame = false;
 
   // DOM references
   const scoreValueEl = document.getElementById('score-value');
   const bestValueEl = document.getElementById('best-value');
   const turnValueEl = document.getElementById('turn-value');
+  const btnAuto = document.getElementById('btn-auto');
+  const autoIconEl = document.getElementById('auto-icon');
+  const autoLabelEl = document.getElementById('auto-label');
+  const autoBannerEl = document.getElementById('auto-banner');
+  const autoStatusTextEl = document.getElementById('auto-status-text');
+  const btnAutoStop = document.getElementById('btn-auto-stop');
+  const autoSpeedBtns = document.querySelectorAll('[data-auto-speed]');
   const btnHint = document.getElementById('btn-hint');
   const btnRules = document.getElementById('btn-rules');
   const btnSound = document.getElementById('btn-sound');
@@ -65,6 +82,7 @@
   const rulesComboTbody = document.getElementById('rules-combo-tbody');
   const gameoverDialog = document.getElementById('gameover-dialog');
   const gameoverNewBestEl = document.getElementById('gameover-new-best');
+  const gameoverAutoNoteEl = document.getElementById('gameover-auto-note');
   const gameoverScoreEl = document.getElementById('gameover-score');
   const goBestEl = document.getElementById('go-best');
   const goTurnsEl = document.getElementById('go-turns');
@@ -266,8 +284,22 @@
 
     // Header stats
     scoreValueEl.textContent = String(state.score);
-    bestValueEl.textContent = String(Math.max(bestScore, state.score));
+    bestValueEl.textContent = String(usedAutoInGame ? bestScore : Math.max(bestScore, state.score));
     turnValueEl.textContent = String(state.turn);
+
+    // Auto-play button & banner
+    btnAuto.disabled = state.gameOver || (isAnimating && !autoRunning);
+    btnAuto.setAttribute('aria-pressed', autoRunning ? 'true' : 'false');
+    btnAuto.setAttribute('aria-label', autoRunning ? '全自動プレイ停止' : '全自動プレイ開始');
+    autoIconEl.textContent = autoRunning ? '⏹' : '🤖';
+    autoLabelEl.textContent = autoRunning ? '停止' : '自動';
+    autoBannerEl.hidden = !autoRunning;
+    if (autoRunning) {
+      autoStatusTextEl.textContent = autoStatusText || '🤖 全自動プレイ中…';
+    }
+    autoSpeedBtns.forEach((b) => {
+      b.classList.toggle('is-active', b.dataset.autoSpeed === autoSpeed);
+    });
 
     // Hint maps (prepared before Joker bar so Joker slots can display step badges)
     const hintByCell = new Map();
@@ -325,7 +357,7 @@
     jokerProgressBarEl.setAttribute('aria-valuenow', String(pct));
     jokerProgressFillEl.style.width = `${pct}%`;
 
-    btnHint.disabled = state.gameOver || isAnimating;
+    btnHint.disabled = state.gameOver || isAnimating || autoRunning;
     btnHint.setAttribute('aria-pressed', activeHint ? 'true' : 'false');
     btnHint.setAttribute('aria-label', activeHint ? 'ヒントを隠す' : 'ヒントを表示');
 
@@ -528,8 +560,8 @@
     const emptyCount = E.countEmptyCells(state.board);
     const ready = E.canLockAndRoll(state);
 
-    btnResetTurn.disabled = unlockedCount === 0 || state.gameOver || isAnimating;
-    btnLockRoll.disabled = !ready || isAnimating;
+    btnResetTurn.disabled = unlockedCount === 0 || state.gameOver || isAnimating || autoRunning;
+    btnLockRoll.disabled = !ready || isAnimating || autoRunning;
     btnLockRoll.classList.remove('is-partial');
 
     if (state.gameOver) {
@@ -592,9 +624,146 @@
     });
   }
 
-  function selectSource(source) {
+  function clearAutoTimer() {
+    if (autoTimer) {
+      clearTimeout(autoTimer);
+      autoTimer = null;
+    }
+  }
+
+  function stopAutoPlay(silent = false) {
+    clearAutoTimer();
+    if (!autoRunning) return;
+    autoRunning = false;
+    autoStatusText = '';
+    if (!silent) {
+      render();
+    }
+  }
+
+  function formatAutoStatus(hint) {
+    const jokerLabels = {
+      rescue: '★救済',
+      refund: '★回収',
+      cap: '★上限活用',
+      crowded: '★盤面整理',
+      big_combo: '★大チャンス',
+    };
+    const parts = [];
+    if (hint.jokersUsed > 0) {
+      parts.push(jokerLabels[hint.jokerReason] || '★使用');
+    }
+    if (hint.isPartialLock) {
+      parts.push('2手読み・途中ロック');
+    }
+    if (hint.immediateClears > 0) {
+      parts.push(`${hint.immediateClears}マス消去 +${hint.immediateScore}`);
+    } else if (hint.immediateScore > 0) {
+      parts.push(`+${hint.immediateScore}点`);
+    } else {
+      parts.push(`期待値 +${Math.round(hint.nextExpectedScore)}`);
+    }
+    return `🤖 ${parts.join(' / ')}`;
+  }
+
+  function applyOneAutoPlacement(p) {
+    if (p.isJoker) {
+      return E.placeJoker(state, p.cellIndex);
+    }
+    const idx = state.tray.findIndex((t) => t.id === p.die.id);
+    if (idx >= 0) {
+      return E.placeTrayDie(state, idx, p.cellIndex);
+    }
+    return { ok: false };
+  }
+
+  function runAutoStep() {
+    clearAutoTimer();
+    if (!autoRunning) return;
+    if (state.gameOver) {
+      stopAutoPlay();
+      return;
+    }
+    if (isAnimating || rulesDialog.open || gameoverDialog.open) return;
+
+    const cfg = AUTO_SPEEDS[autoSpeed] || AUTO_SPEEDS.normal;
+
+    if (state.tray.length === 0 && E.countUnlockedDice(state.board) > 0) {
+      handleLockAndRoll();
+      return;
+    }
+
+    const hint = Hint.computeHint(state, { sampleCount: cfg.sampleCount });
+    if (!hint || !hint.ok) {
+      if (E.canLockAndRoll(state)) {
+        handleLockAndRoll();
+      } else {
+        stopAutoPlay();
+        showToast('自動プレイを終了しました', 1800);
+      }
+      return;
+    }
+
+    autoStatusText = formatAutoStatus(hint);
+    const placements = hint.placements.slice();
+
+    if (cfg.placeDelay === 0) {
+      placements.forEach((p) => applyOneAutoPlacement(p));
+      render();
+      autoTimer = setTimeout(() => {
+        if (autoRunning) handleLockAndRoll();
+      }, cfg.lockPause);
+      return;
+    }
+
+    let i = 0;
+    const placeNext = () => {
+      if (!autoRunning || state.gameOver || isAnimating) return;
+      if (i >= placements.length) {
+        autoTimer = setTimeout(() => {
+          if (autoRunning) handleLockAndRoll();
+        }, cfg.lockPause);
+        return;
+      }
+      const res = applyOneAutoPlacement(placements[i]);
+      if (res.ok) Sound.place();
+      i++;
+      render();
+      autoTimer = setTimeout(placeNext, cfg.placeDelay);
+    };
+    placeNext();
+  }
+
+  function startAutoPlay() {
     Sound.unlock();
     if (state.gameOver || isAnimating) return;
+    clearHint();
+    autoRunning = true;
+    usedAutoInGame = true;
+    autoStatusText = '🤖 思考中…';
+    render();
+    autoTimer = setTimeout(runAutoStep, 30);
+  }
+
+  function toggleAutoPlay() {
+    if (autoRunning) {
+      stopAutoPlay();
+    } else {
+      startAutoPlay();
+    }
+  }
+
+  function setAutoSpeed(speed) {
+    if (!AUTO_SPEEDS[speed]) return;
+    autoSpeed = speed;
+    autoSpeedBtns.forEach((b) => {
+      b.classList.toggle('is-active', b.dataset.autoSpeed === autoSpeed);
+    });
+  }
+
+  function selectSource(source) {
+    Sound.unlock();
+    if (state.gameOver || isAnimating || autoRunning) return;
     if (source.kind === 'joker' && state.jokers <= 0) return;
     if (source.kind === 'tray' && source.index >= state.tray.length) return;
     if (selection && selection.kind === source.kind && selection.index === source.index) {
@@ -612,7 +781,7 @@
 
   function toggleHint() {
     Sound.unlock();
-    if (state.gameOver || isAnimating) return;
+    if (state.gameOver || isAnimating || autoRunning) return;
     if (activeHint) {
       clearHint();
       render();
@@ -640,7 +809,7 @@
 
   function handleEmptyCellClick(cellIndex) {
     Sound.unlock();
-    if (state.gameOver || isAnimating) return;
+    if (state.gameOver || isAnimating || autoRunning) return;
     if (dragState && dragState.moved) return;
 
     ensureValidSelection();
@@ -669,7 +838,7 @@
 
   function handleUnlockedBoardTap(cellIndex) {
     Sound.unlock();
-    if (state.gameOver || isAnimating) return;
+    if (state.gameOver || isAnimating || autoRunning) return;
 
     const target = state.board[cellIndex];
     if (selection && selection.kind === 'joker' && target && !target.isJoker) {
@@ -696,7 +865,7 @@
 
   // Unified Pointer Events Drag & Drop + Tap
   function startPointerInteraction(event, source, sourceEl) {
-    if (state.gameOver || isAnimating) return;
+    if (state.gameOver || isAnimating || autoRunning) return;
     if (event.button !== undefined && event.button !== 0) return;
 
     Sound.unlock();
@@ -858,7 +1027,7 @@
 
   function handleResetTurn() {
     Sound.unlock();
-    if (state.gameOver || isAnimating) return;
+    if (state.gameOver || isAnimating || autoRunning) return;
     const res = E.resetTurnPlacements(state);
     if (res.returnedCount > 0) {
       clearHint();
@@ -915,18 +1084,27 @@
       if (preEval.isAllClear) {
         Sound.allClear();
         showToast(`ALL CLEAR! +${E.ALL_CLEAR_BONUS}点`, 2400);
-      } else {
+      } else if (!(autoRunning && autoSpeed === 'turbo')) {
         Sound.clearPrime();
       }
 
+      const clearMs = autoRunning ? AUTO_SPEEDS[autoSpeed].clearWait : CLEAR_ANIM_MS;
       setTimeout(() => {
         finalizeLockAndRoll(currentTurn);
         isAnimating = false;
         render();
-      }, CLEAR_ANIM_MS);
+        if (autoRunning && !state.gameOver) {
+          clearAutoTimer();
+          autoTimer = setTimeout(runAutoStep, AUTO_SPEEDS[autoSpeed].nextTurnDelay);
+        }
+      }, clearMs);
     } else {
       finalizeLockAndRoll(currentTurn);
       render();
+      if (autoRunning && !state.gameOver) {
+        clearAutoTimer();
+        autoTimer = setTimeout(runAutoStep, AUTO_SPEEDS[autoSpeed].nextTurnDelay);
+      }
     }
   }
 
@@ -934,13 +1112,14 @@
     const summary = E.lockAndRoll(state);
     if (!summary.ok) return;
 
-    if (state.score > bestScore) {
+    if (!usedAutoInGame && state.score > bestScore) {
       saveBestScore(state.score);
     }
 
+    const isTurboAuto = autoRunning && autoSpeed === 'turbo';
     clearHint();
     pushHistory(turnNumber, summary);
-    rollInIds = new Set(summary.rolledDice.map((d) => d.id));
+    rollInIds = isTurboAuto ? new Set() : new Set(summary.rolledDice.map((d) => d.id));
     selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
     hoveredGroupCells = null;
 
@@ -950,18 +1129,19 @@
     } else if (summary.maxJokerBonusCount > 0) {
       Sound.jokerEarned();
       showToast(`ジョーカーMAXボーナス +${summary.maxJokerBonusCount * E.MAX_JOKER_BONUS}点！`, 2200);
-    } else if (summary.evalResult.clearedIndices.size === 0 && summary.turnPoints > 0) {
+    } else if (!isTurboAuto && summary.evalResult.clearedIndices.size === 0 && summary.turnPoints > 0) {
       Sound.score();
       showToast(`+${summary.turnPoints}点`, 1200);
     }
 
     if (summary.needsJokerRescue) {
-      Sound.score();
+      if (!isTurboAuto) Sound.score();
       showToast('盤面満杯！ジョーカー(★)を重ねて消去できます', 2800);
     } else if (summary.gameOver) {
+      stopAutoPlay(true);
       Sound.gameOver();
       openGameOverDialog();
-    } else if (summary.evalResult.clearedIndices.size === 0) {
+    } else if (!isTurboAuto && summary.evalResult.clearedIndices.size === 0) {
       if (summary.didRoll) {
         Sound.roll();
       } else if (summary.turnPoints === 0) {
@@ -971,8 +1151,9 @@
   }
 
   function openGameOverDialog() {
-    const isNewBest = state.score > 0 && state.score >= bestScore;
+    const isNewBest = !usedAutoInGame && state.score > 0 && state.score >= bestScore;
     gameoverNewBestEl.hidden = !isNewBest;
+    gameoverAutoNoteEl.hidden = !usedAutoInGame;
     gameoverScoreEl.textContent = String(state.score);
     goBestEl.textContent = String(bestScore);
     goTurnsEl.textContent = String(state.turn);
@@ -983,10 +1164,12 @@
 
   function restartGame() {
     Sound.unlock();
+    stopAutoPlay(true);
     if (isAnimating) return;
     state = E.createGameState();
     historyEntries = [];
     hoveredGroupCells = null;
+    usedAutoInGame = false;
     clearHint();
     selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
     rollInIds = new Set(state.tray.map((d) => d.id));
@@ -1014,6 +1197,12 @@
   }
 
   // Event listeners
+  btnAuto.addEventListener('click', toggleAutoPlay);
+  btnAutoStop.addEventListener('click', () => stopAutoPlay());
+  autoSpeedBtns.forEach((b) => {
+    b.addEventListener('click', () => setAutoSpeed(b.dataset.autoSpeed));
+  });
+
   btnHint.addEventListener('click', toggleHint);
   btnHintClose.addEventListener('click', () => {
     clearHint();
@@ -1021,6 +1210,7 @@
   });
 
   btnRules.addEventListener('click', () => {
+    stopAutoPlay();
     Sound.unlock();
     rulesDialog.showModal();
   });
@@ -1035,6 +1225,7 @@
   });
 
   btnRestart.addEventListener('click', () => {
+    stopAutoPlay();
     if (state.score > 0 && !state.gameOver) {
       if (!window.confirm('現在のゲームを終了して最初からやり直しますか？')) {
         return;
@@ -1055,9 +1246,19 @@
   });
 
   document.addEventListener('keydown', (e) => {
-    if (rulesDialog.open || gameoverDialog.open || isAnimating || state.gameOver) return;
+    if (rulesDialog.open || gameoverDialog.open || state.gameOver) return;
     const tag = e.target && e.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+    if (e.key === 'a' || e.key === 'A') {
+      toggleAutoPlay();
+      return;
+    }
+    if (e.key === 'Escape' && autoRunning) {
+      stopAutoPlay();
+      return;
+    }
+    if (autoRunning || isAnimating) return;
 
     if (e.key >= '1' && e.key <= '4') {
       const idx = Number(e.key) - 1;

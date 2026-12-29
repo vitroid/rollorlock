@@ -14,6 +14,7 @@ Classic iPhone 4×4 dice puzzle game playable directly in the browser (PC & mobi
 - Joker wildcards (`★`) with milestone progress, max-Joker bonus, and overlay placement on existing dice (including locked dice)
 - Partial lock before placing all 4 dice (lock & clear placed dice while keeping remaining dice in the tray)
 - Probability-based display-only hint (`💡` / `H` key) with 2-step partial-clear lookahead and cap-aware Joker (`★`) optimization
+- Full Auto-Play mode (`🤖` / `A` key) with `通常` / `高速` / `爆速` speed controls and manual high-score protection
 - Drag-and-drop, tap-to-place, keyboard shortcuts (`1`–`4`, `J`, `Z`, `Enter`), Web Audio sound effects, and `localStorage` high score
 
 ## Development & Tests
