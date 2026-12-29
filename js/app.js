@@ -580,7 +580,7 @@
       btnLockRoll.textContent = `ロック（残り${state.tray.length}個）`;
       trayHintEl.textContent = '置いた分だけ確定・消去（残りは手元に残ります）';
     } else {
-      btnLockRoll.textContent = 'LOCK & ROLL';
+      btnLockRoll.textContent = 'ROCK & LOLL';
       trayHintEl.textContent = 'Enter またはボタンで確定＆次ロール';
     }
 

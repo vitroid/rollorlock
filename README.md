@@ -1,6 +1,6 @@
-# Lock 'n' Roll (4×4 Dice Puzzle)
+# Rock'n'Loll (4×4 Dice Puzzle)
 
-Classic iPhone 4×4 dice puzzle game playable directly in the browser (PC & mobile).
+Original 4×4 dice puzzle game playable directly in the browser (PC & mobile), with probabilistic 2-step hint and full auto-play AI.
 
 ## Play
 
