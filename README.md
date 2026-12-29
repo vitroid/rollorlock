@@ -4,7 +4,9 @@ Original 4×4 dice puzzle game playable directly in the browser (PC & mobile), w
 
 ## Play
 
-- https://vitroid.github.io/locknroll/
+- https://vitroid.github.io/rollorlock/
+
+> Note: An unofficial, non-commercial personal implementation and AI/probability experiment inspired by classic 4×4 dice puzzle games. All code, visuals, synthesized audio, and hint/AI algorithms are written from scratch.
 
 ## Features
 
