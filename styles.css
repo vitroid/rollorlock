@@ -171,6 +171,14 @@ code {
   opacity: 0.65;
 }
 
+#btn-hint[aria-pressed="true"] {
+  opacity: 1;
+  border-color: rgba(251, 191, 36, 0.8);
+  background: rgba(180, 83, 9, 0.35);
+  color: #fef08a;
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.25);
+}
+
 /* Main layout */
 .game-layout {
   display: grid;
@@ -359,6 +367,81 @@ code {
 .board-cell.joker-target:hover {
   border-color: #fde047;
   background: rgba(251, 191, 36, 0.14);
+}
+
+.board-cell.is-hint-target {
+  border: 2px dashed rgba(56, 189, 248, 0.9);
+  background: rgba(14, 116, 144, 0.16);
+}
+
+.hint-ghost {
+  opacity: 0.62;
+  pointer-events: none;
+  outline: 2px dashed #fde047;
+  outline-offset: -2px;
+  transform: scale(0.94);
+  filter: saturate(1.05);
+}
+
+.hint-step-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #fde047;
+  color: #1e1b4b;
+  font-size: 0.68rem;
+  font-weight: 900;
+  line-height: 19px;
+  text-align: center;
+  border: 1.5px solid #0f172a;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.hint-banner {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: rgba(30, 58, 138, 0.42);
+  border: 1px solid rgba(125, 211, 252, 0.55);
+  color: #e0f2fe;
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.hint-banner[hidden] {
+  display: none;
+}
+
+.hint-banner-text {
+  flex: 1;
+}
+
+.hint-banner-close {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid rgba(125, 211, 252, 0.4);
+  background: rgba(15, 23, 42, 0.55);
+  color: #e0f2fe;
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 0;
+}
+
+.hint-banner-close:hover {
+  background: rgba(30, 41, 59, 0.9);
 }
 
 .board-cell.highlight-standard {

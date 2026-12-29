@@ -32,6 +32,10 @@
       </div>
 
       <div class="header-actions">
+        <button type="button" class="icon-btn" id="btn-hint" aria-pressed="false" aria-label="ヒントを表示" title="確率評価ヒント (H)">
+          <span aria-hidden="true">💡</span>
+          <span class="btn-label">ヒント</span>
+        </button>
         <button type="button" class="icon-btn" id="btn-rules" aria-haspopup="dialog" aria-label="役・ルール" title="役・ルール">
           <span aria-hidden="true">?</span>
           <span class="btn-label">役・ルール</span>
@@ -70,6 +74,12 @@
         <div class="board-frame">
           <div class="board-grid" id="board-grid" role="grid" aria-label="4×4 ゲーム盤面"></div>
           <div class="toast-banner" id="toast-banner" aria-live="polite"></div>
+        </div>
+
+        <!-- Hint Explanation Banner -->
+        <div class="hint-banner" id="hint-banner" hidden aria-live="polite">
+          <span class="hint-banner-text" id="hint-banner-text"></span>
+          <button type="button" class="hint-banner-close" id="btn-hint-close" aria-label="ヒントを閉じる">✕</button>
         </div>
 
         <!-- Live Combo Preview -->
@@ -142,7 +152,8 @@
           <li>どの色・どの数字としても扱えるワイルドカードですが、含まれる役の得点はジョーカー1個につき <strong>-25%</strong> になります。</li>
           <li>空きマスだけでなく、盤面にあるダイス（ロック済み含む）の上にも重ねて上書き配置できます（確定前ならタップ／「戻す」で元のダイスに戻ります）。</li>
           <li>3個保持した状態でさらにマイルストーンを達成すると <strong>+200点</strong> ボーナス。</li>
-          <li>キーボード操作：<code>1</code>〜<code>4</code> ダイス選択 / <code>J</code> ジョーカー選択 / <code>Z</code> 戻す / <code>Enter</code> 確定。</li>
+          <li>キーボード操作：<code>1</code>〜<code>4</code> ダイス選択 / <code>J</code> ジョーカー選択 / <code>H</code> ヒント表示 / <code>Z</code> 戻す / <code>Enter</code> 確定。</li>
+          <li><strong>ヒント（💡）</strong>：手札の全配置と次ロールの確率的期待値を計算し、おすすめの配置先を盤面に半透明ガイド表示します（自動配置はしないので自由に調整できます）。</li>
         </ul>
       </section>
 
@@ -210,6 +221,7 @@
 
   <script src="js/engine.js"></script>
   <script src="js/sound.js"></script>
+  <script src="js/hint.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

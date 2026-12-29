@@ -3,6 +3,7 @@
 
   const E = window.LockNRollEngine;
   const Sound = window.LockNRollSound;
+  const Hint = window.LockNRollHint;
 
   const BEST_SCORE_KEY = 'locknroll_best_score';
   const COLOR_SYMBOLS = {
@@ -29,11 +30,13 @@
   let historyEntries = [];
   let toastTimer = null;
   let dragState = null;
+  let activeHint = null;
 
   // DOM references
   const scoreValueEl = document.getElementById('score-value');
   const bestValueEl = document.getElementById('best-value');
   const turnValueEl = document.getElementById('turn-value');
+  const btnHint = document.getElementById('btn-hint');
   const btnRules = document.getElementById('btn-rules');
   const btnSound = document.getElementById('btn-sound');
   const soundIconEl = document.getElementById('sound-icon');
@@ -46,6 +49,9 @@
   const jokerProgressFillEl = document.getElementById('joker-progress-fill');
   const boardGridEl = document.getElementById('board-grid');
   const toastBannerEl = document.getElementById('toast-banner');
+  const hintBannerEl = document.getElementById('hint-banner');
+  const hintBannerTextEl = document.getElementById('hint-banner-text');
+  const btnHintClose = document.getElementById('btn-hint-close');
   const previewChipsEl = document.getElementById('preview-chips');
   const previewTotalEl = document.getElementById('preview-total');
   const trayPanelEl = document.getElementById('tray-panel');
@@ -291,6 +297,20 @@
     jokerProgressBarEl.setAttribute('aria-valuenow', String(pct));
     jokerProgressFillEl.style.width = `${pct}%`;
 
+    // Hint maps
+    const hintByCell = new Map();
+    const hintByTray = new Map();
+    if (activeHint && activeHint.ok) {
+      activeHint.placements.forEach((p, idx) => {
+        const step = idx + 1;
+        hintByCell.set(p.cellIndex, { step, die: p.die });
+        hintByTray.set(p.trayIndex, step);
+      });
+    }
+    btnHint.disabled = state.gameOver || isAnimating;
+    btnHint.setAttribute('aria-pressed', activeHint ? 'true' : 'false');
+    btnHint.setAttribute('aria-label', activeHint ? 'ヒントを隠す' : 'ヒントを表示');
+
     // Board
     const jokerSelected = Boolean(selection && selection.kind === 'joker' && state.jokers > 0);
     boardGridEl.innerHTML = '';
@@ -298,12 +318,28 @@
       const cellData = state.board[i];
       const cellEl = document.createElement('div');
       const isJokerTarget = jokerSelected && (!cellData || !cellData.isJoker);
-      cellEl.className = `board-cell ${cellData ? 'is-occupied' : 'is-empty'}${isJokerTarget ? ' joker-target' : ''}`;
+      const hintInfo = !cellData ? hintByCell.get(i) : null;
+      cellEl.className = `board-cell ${cellData ? 'is-occupied' : 'is-empty'}${isJokerTarget ? ' joker-target' : ''}${hintInfo ? ' is-hint-target' : ''}`;
       cellEl.dataset.cellIndex = String(i);
       cellEl.setAttribute('role', 'gridcell');
 
       if (!cellData) {
-        cellEl.setAttribute('aria-label', `空きマス ${i + 1}`);
+        cellEl.setAttribute(
+          'aria-label',
+          hintInfo
+            ? `空きマス ${i + 1}（ヒント${hintInfo.step}: ${COLOR_LABELS[hintInfo.die.color]}の${hintInfo.die.value}）`
+            : `空きマス ${i + 1}`
+        );
+        if (hintInfo) {
+          const ghostEl = createDieElement(hintInfo.die, {});
+          ghostEl.classList.add('hint-ghost');
+          ghostEl.setAttribute('aria-hidden', 'true');
+          const badge = document.createElement('span');
+          badge.className = 'hint-step-badge';
+          badge.textContent = String(hintInfo.step);
+          ghostEl.appendChild(badge);
+          cellEl.appendChild(ghostEl);
+        }
         cellEl.addEventListener('click', () => handleEmptyCellClick(i));
       } else {
         const dieEl = createDieElement(cellData, {
@@ -320,6 +356,26 @@
         cellEl.appendChild(dieEl);
       }
       boardGridEl.appendChild(cellEl);
+    }
+
+    // Hint Banner
+    if (activeHint && activeHint.ok) {
+      const clearPct = Math.round(activeHint.nextClearChance * 100);
+      const expScore = Math.round(activeHint.nextExpectedScore);
+      let text = '';
+      if (activeHint.isPartialLock) {
+        const steps = activeHint.placements.map((_, idx) => `${idx + 1}`).join('・');
+        text = `💡 まず ${steps} を置いて途中ロック！即時 ${activeHint.immediateClears}マス消去（+${activeHint.immediateScore}点）＋ 続きの期待値 +${expScore}点`;
+      } else if (activeHint.immediateClears > 0) {
+        text = `💡 即時 ${activeHint.immediateClears}マス消去（+${activeHint.immediateScore}点）＋ 次ロール期待値 +${expScore}点（消去率 ${clearPct}%）`;
+      } else {
+        const immText = activeHint.immediateScore > 0 ? `即時 +${activeHint.immediateScore}点 ＋ ` : '';
+        text = `💡 ${immText}次ロール期待値 +${expScore}点（消去率 ${clearPct}%）`;
+      }
+      hintBannerTextEl.textContent = text;
+      hintBannerEl.hidden = false;
+    } else {
+      hintBannerEl.hidden = true;
     }
 
     // Live preview
@@ -394,6 +450,14 @@
             selectSource({ kind: 'tray', index: i });
           }
         });
+        const trayHintStep = hintByTray.get(i);
+        if (trayHintStep !== undefined) {
+          const badge = document.createElement('span');
+          badge.className = 'hint-step-badge';
+          badge.setAttribute('aria-hidden', 'true');
+          badge.textContent = String(trayHintStep);
+          dieEl.appendChild(badge);
+        }
         slot.appendChild(dieEl);
 
         const keyBadge = document.createElement('span');
@@ -488,6 +552,38 @@
     render();
   }
 
+  function clearHint() {
+    activeHint = null;
+  }
+
+  function toggleHint() {
+    Sound.unlock();
+    if (state.gameOver || isAnimating) return;
+    if (activeHint) {
+      clearHint();
+      render();
+      return;
+    }
+    if (!Hint || typeof Hint.computeHint !== 'function') {
+      showToast('ヒント機能が読み込まれていません', 2000);
+      return;
+    }
+    const res = Hint.computeHint(state);
+    if (!res.ok) {
+      if (res.reason === 'all_placed') {
+        showToast('手札はすべて配置済みです', 1800);
+      } else if (res.reason === 'board_full') {
+        showToast('空きマスがありません（★を重ねてください）', 2200);
+      } else {
+        showToast('ヒントを計算できませんでした', 1800);
+      }
+      return;
+    }
+    activeHint = res;
+    Sound.select();
+    render();
+  }
+
   function handleEmptyCellClick(cellIndex) {
     Sound.unlock();
     if (state.gameOver || isAnimating) return;
@@ -500,6 +596,7 @@
     if (selection.kind === 'joker') {
       res = E.placeJoker(state, cellIndex);
       if (res.ok) {
+        clearHint();
         selection = null;
         Sound.place();
         render();
@@ -508,6 +605,7 @@
       const placedIdx = selection.index;
       res = E.placeTrayDie(state, placedIdx, cellIndex);
       if (res.ok) {
+        clearHint();
         selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
         Sound.place();
         render();
@@ -523,6 +621,7 @@
     if (selection && selection.kind === 'joker' && target && !target.isJoker) {
       const res = E.placeJoker(state, cellIndex);
       if (res.ok) {
+        clearHint();
         selection = null;
         Sound.place();
         render();
@@ -532,6 +631,7 @@
 
     const res = E.returnUnlockedDie(state, cellIndex);
     if (res.ok) {
+      clearHint();
       Sound.returnDie();
       if (!res.die.isJoker) {
         selection = { kind: 'tray', index: state.tray.length - 1 };
@@ -666,6 +766,7 @@
         if (source.kind === 'tray') {
           const res = E.placeTrayDie(state, source.index, toIdx);
           if (res.ok) {
+            clearHint();
             Sound.place();
             selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
             render();
@@ -673,6 +774,7 @@
         } else if (source.kind === 'joker') {
           const res = E.placeJoker(state, toIdx);
           if (res.ok) {
+            clearHint();
             Sound.place();
             selection = null;
             render();
@@ -680,6 +782,7 @@
         } else if (source.kind === 'board') {
           const res = E.moveUnlockedDie(state, source.index, toIdx);
           if (res.ok) {
+            clearHint();
             Sound.place();
             render();
           }
@@ -704,6 +807,7 @@
     if (state.gameOver || isAnimating) return;
     const res = E.resetTurnPlacements(state);
     if (res.returnedCount > 0) {
+      clearHint();
       Sound.returnDie();
       selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
       render();
@@ -780,6 +884,7 @@
       saveBestScore(state.score);
     }
 
+    clearHint();
     pushHistory(turnNumber, summary);
     rollInIds = new Set(summary.rolledDice.map((d) => d.id));
     selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
@@ -828,6 +933,7 @@
     state = E.createGameState();
     historyEntries = [];
     hoveredGroupCells = null;
+    clearHint();
     selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
     rollInIds = new Set(state.tray.map((d) => d.id));
     Sound.roll();
@@ -854,6 +960,12 @@
   }
 
   // Event listeners
+  btnHint.addEventListener('click', toggleHint);
+  btnHintClose.addEventListener('click', () => {
+    clearHint();
+    render();
+  });
+
   btnRules.addEventListener('click', () => {
     Sound.unlock();
     rulesDialog.showModal();
@@ -902,6 +1014,8 @@
       if (state.jokers > 0) {
         selectSource({ kind: 'joker' });
       }
+    } else if (e.key === 'h' || e.key === 'H') {
+      toggleHint();
     } else if (e.key === 'z' || e.key === 'Z') {
       handleResetTurn();
     } else if ((e.key === 'Enter' || e.key === ' ') && tag !== 'BUTTON') {
