@@ -189,6 +189,7 @@
   function evaluateBoardFast(boardCodes, lockedMask) {
     let totalPoints = 0;
     let clearedMask = 0;
+    let scoredMask = 0;
 
     for (let gi = 0; gi < 20; gi++) {
       const g = GROUPS_20[gi];
@@ -208,6 +209,7 @@
       const packed = evaluateGroupFast(c0, c1, c2, c3);
       if (packed !== 0) {
         totalPoints += packed >> 1;
+        scoredMask |= gm;
         if (packed & 1) {
           clearedMask |= gm;
         }
@@ -226,7 +228,7 @@
       }
     }
 
-    return { totalPoints, clearedMask, clearedCount, isAllClear };
+    return { totalPoints, clearedMask, scoredMask, clearedCount, isAllClear };
   }
 
   function hasNonJoker(boardCodes) {
@@ -457,71 +459,84 @@
     };
   }
 
-  // Fast greedy placement of a sequence of dice onto a locked board for Stage-2 roll simulation
-  function simulateGreedyPlace(startBoard, diceCodes, count) {
+  // Order-independent best-(die, cell) greedy placement for next-roll simulation
+  function simulateRollBest(startBoard, diceCodes, count) {
     const work = new Int8Array(startBoard);
     let lockedMask = 0;
     for (let i = 0; i < BOARD_CELLS; i++) {
       if (work[i] >= 0) lockedMask |= 1 << i;
     }
 
-    for (let k = 0; k < count; k++) {
-      const d = diceCodes[k];
+    let usedDieMask = 0;
+
+    for (let step = 0; step < count; step++) {
       let bestCell = -1;
+      let bestDieIdx = -1;
       let bestKey = -1e9;
+      let seenCodeMask = 0;
 
-      for (let c = 0; c < BOARD_CELLS; c++) {
-        if (work[c] >= 0) continue;
-        work[c] = d;
-        const adj = CELL_TO_GROUPS[c];
-        let clears = 0;
-        let pts = 0;
-        let reachScore = 0;
+      for (let di = 0; di < count; di++) {
+        if ((usedDieMask & (1 << di)) !== 0) continue;
+        const d = diceCodes[di];
+        const codeBit = 1 << d;
+        if ((seenCodeMask & codeBit) !== 0) continue;
+        seenCodeMask |= codeBit;
 
-        for (let a = 0; a < adj.length; a++) {
-          const g = GROUPS_20[adj[a]];
-          const c0 = work[g[0]];
-          const c1 = work[g[1]];
-          const c2 = work[g[2]];
-          const c3 = work[g[3]];
-          if (c0 >= 0 && c1 >= 0 && c2 >= 0 && c3 >= 0) {
-            const packed = evaluateGroupFast(c0, c1, c2, c3);
-            if (packed !== 0) {
-              pts += packed >> 1;
-              if (packed & 1) clears += 4;
-            }
-          } else {
-            let filled = 0;
-            let cm = 0;
-            let vm = 0;
-            for (let m = 0; m < 4; m++) {
-              const code = work[g[m]];
-              if (code >= 0 && code < JOKER_CODE) {
-                filled++;
-                cm |= 1 << (code >> 2);
-                vm |= 1 << (code & 3);
+        for (let c = 0; c < BOARD_CELLS; c++) {
+          if (work[c] >= 0) continue;
+          work[c] = d;
+          const adj = CELL_TO_GROUPS[c];
+          let clears = 0;
+          let pts = 0;
+          let reachScore = 0;
+
+          for (let a = 0; a < adj.length; a++) {
+            const g = GROUPS_20[adj[a]];
+            const c0 = work[g[0]];
+            const c1 = work[g[1]];
+            const c2 = work[g[2]];
+            const c3 = work[g[3]];
+            if (c0 >= 0 && c1 >= 0 && c2 >= 0 && c3 >= 0) {
+              const packed = evaluateGroupFast(c0, c1, c2, c3);
+              if (packed !== 0) {
+                pts += packed >> 1;
+                if (packed & 1) clears += 4;
+              }
+            } else {
+              let filled = 0;
+              let cm = 0;
+              let vm = 0;
+              for (let m = 0; m < 4; m++) {
+                const code = work[g[m]];
+                if (code >= 0 && code < JOKER_CODE) {
+                  filled++;
+                  cm |= 1 << (code >> 2);
+                  vm |= 1 << (code & 3);
+                }
+              }
+              const dc = POP4[cm];
+              const dv = POP4[vm];
+              if ((dc === 1 || dc === filled) && (dv === 1 || dv === filled)) {
+                reachScore += filled === 3 ? 28 : filled === 2 ? 7 : 1;
+              } else {
+                reachScore -= filled === 3 ? 5 : 1;
               }
             }
-            const dc = POP4[cm];
-            const dv = POP4[vm];
-            if ((dc === 1 || dc === filled) && (dv === 1 || dv === filled)) {
-              reachScore += filled === 3 ? 28 : filled === 2 ? 7 : 1;
-            } else {
-              reachScore -= filled === 3 ? 5 : 1;
-            }
           }
-        }
 
-        const key = clears * 200 + pts * 2.5 + reachScore;
-        if (key > bestKey) {
-          bestKey = key;
-          bestCell = c;
+          const key = clears * 250 + pts * 2.5 + reachScore;
+          if (key > bestKey) {
+            bestKey = key;
+            bestCell = c;
+            bestDieIdx = di;
+          }
+          work[c] = -1;
         }
-        work[c] = -1;
       }
 
-      if (bestCell < 0) break;
-      work[bestCell] = d;
+      if (bestCell < 0 || bestDieIdx < 0) break;
+      work[bestCell] = diceCodes[bestDieIdx];
+      usedDieMask |= 1 << bestDieIdx;
     }
 
     const ev = evaluateBoardFast(work, lockedMask);
@@ -534,53 +549,31 @@
     };
   }
 
-  function simulateNextRolls(postBoard, emptyAfter, samples, remainingTray) {
-    let baseBoard = postBoard;
-    let baseEmpty = emptyAfter;
-    let extraScore = 0;
-    let extraClears = 0;
-
-    if (remainingTray && remainingTray.length > 0 && baseEmpty > 0) {
-      const remCount = Math.min(remainingTray.length, baseEmpty);
-      const remRes = simulateGreedyPlace(postBoard, remainingTray, remCount);
-      extraScore = remRes.score;
-      extraClears = remRes.clears;
-      baseBoard = remRes.work;
-      if (remRes.clearedMask !== 0) {
-        for (let i = 0; i < BOARD_CELLS; i++) {
-          if ((remRes.clearedMask & (1 << i)) !== 0) baseBoard[i] = -1;
-        }
-      }
-      baseEmpty = 0;
-      for (let i = 0; i < BOARD_CELLS; i++) {
-        if (baseBoard[i] < 0) baseEmpty++;
-      }
-    }
-
-    if (baseEmpty <= 0) {
+  function simulateNextRolls(finalBoard, finalEmpty, samples) {
+    if (finalEmpty <= 0) {
       return {
-        nextExpectedScore: extraScore,
-        nextExpectedClears: extraClears,
-        nextClearChance: extraClears > 0 ? 1 : 0,
+        nextExpectedScore: 0,
+        nextExpectedClears: 0,
+        nextClearChance: 0,
       };
     }
 
-    const r = Math.min(4, baseEmpty);
+    const r = Math.min(4, finalEmpty);
     const sCount = samples.length;
     let sumScore = 0;
     let sumClears = 0;
     let clearHits = 0;
 
     for (let s = 0; s < sCount; s++) {
-      const res = simulateGreedyPlace(baseBoard, samples[s], r);
+      const res = simulateRollBest(finalBoard, samples[s], r);
       sumScore += res.score;
       sumClears += res.clears;
       if (res.clears > 0) clearHits++;
     }
 
     return {
-      nextExpectedScore: extraScore + sumScore / sCount,
-      nextExpectedClears: extraClears + sumClears / sCount,
+      nextExpectedScore: sumScore / sCount,
+      nextExpectedClears: sumClears / sCount,
       nextClearChance: clearHits / sCount,
     };
   }
@@ -601,6 +594,21 @@
     return Array.from(map.values()).sort((a, b) => b.indices.length - a.indices.length || a.code - b.code);
   }
 
+  function makeBoardKey(boardCodes, remainingCodes) {
+    let key = '';
+    for (let i = 0; i < BOARD_CELLS; i++) {
+      key += String.fromCharCode(boardCodes[i] + 34);
+    }
+    if (remainingCodes && remainingCodes.length > 0) {
+      const sorted = remainingCodes.slice().sort((a, b) => a - b);
+      key += '|';
+      for (let i = 0; i < sorted.length; i++) {
+        key += String.fromCharCode(sorted[i] + 34);
+      }
+    }
+    return key;
+  }
+
   function insertTopK(list, cand, k, cmp) {
     if (list.length >= k && cmp(cand, list[list.length - 1]) >= 0) return;
     let pos = list.length;
@@ -613,14 +621,110 @@
 
   function compareStage1(a, b) {
     if (a.avoidsGameOver !== b.avoidsGameOver) return a.avoidsGameOver ? -1 : 1;
-    if (a.immediateClears !== b.immediateClears) return b.immediateClears - a.immediateClears;
+    if (a.totalHandClears !== b.totalHandClears) return b.totalHandClears - a.totalHandClears;
     return b.stage1Score - a.stage1Score;
   }
 
-  function compareStage1Partial(a, b) {
-    if (a.avoidsGameOver !== b.avoidsGameOver) return a.avoidsGameOver ? -1 : 1;
-    if (a.immediateClears !== b.immediateClears) return b.immediateClears - a.immediateClears;
-    return b.stage1Score - a.stage1Score;
+  function compareStep1Board(a, b) {
+    if (a.clears1 !== b.clears1) return b.clears1 - a.clears1;
+    return b.rank1 - a.rank1;
+  }
+
+  // Exact enumeration of placing `targetCount` dice from `trayItems` onto `baseBoard`
+  // Each item in `trayItems` is { trayIndex, die, code }.
+  function enumerateExactPlacements(baseBoard, lockedMask, trayItems, targetCount, onComplete) {
+    const emptyCells = [];
+    for (let i = 0; i < BOARD_CELLS; i++) {
+      if (baseBoard[i] < 0) emptyCells.push(i);
+    }
+    if (emptyCells.length === 0 || targetCount === 0) return;
+
+    const groupsMap = new Map();
+    for (let i = 0; i < trayItems.length; i++) {
+      const item = trayItems[i];
+      if (!groupsMap.has(item.code)) {
+        groupsMap.set(item.code, { code: item.code, items: [] });
+      }
+      groupsMap.get(item.code).items.push(item);
+    }
+    const groups = Array.from(groupsMap.values()).sort(
+      (a, b) => b.items.length - a.items.length || a.code - b.code
+    );
+
+    const suffixRemaining = new Int32Array(groups.length + 1);
+    for (let i = groups.length - 1; i >= 0; i--) {
+      suffixRemaining[i] = suffixRemaining[i + 1] + groups[i].items.length;
+    }
+
+    const stab = getStabilizerSyms(baseBoard, lockedMask);
+    const orbitRepSet = new Set(getOrbitReps(emptyCells, stab));
+    const workBoard = new Int8Array(baseBoard);
+    const usedCell = new Uint8Array(BOARD_CELLS);
+    const buf = [];
+
+    function dfs(groupIdx, placedInGroup, minCellIdx, totalPlaced) {
+      if (totalPlaced === targetCount) {
+        onComplete(workBoard, buf);
+        return;
+      }
+      if (groupIdx >= groups.length) return;
+
+      const grp = groups[groupIdx];
+      const remAfterThisGroup = suffixRemaining[groupIdx + 1];
+      const needMore = targetCount - totalPlaced;
+      const canTakeMoreInGroup = grp.items.length - placedInGroup;
+
+      // Branch 1: take one more die from this group (if available)
+      if (canTakeMoreInGroup > 0) {
+        const item = grp.items[placedInGroup];
+        const useOrbit = totalPlaced === 0;
+        for (let ei = 0; ei < emptyCells.length; ei++) {
+          const cell = emptyCells[ei];
+          if (cell <= minCellIdx || usedCell[cell]) continue;
+          if (useOrbit && !orbitRepSet.has(cell)) continue;
+
+          usedCell[cell] = 1;
+          workBoard[cell] = item.code;
+          buf.push(item);
+          buf[buf.length - 1] = { trayIndex: item.trayIndex, cellIndex: cell, die: item.die, code: item.code };
+
+          dfs(groupIdx, placedInGroup + 1, cell, totalPlaced + 1);
+
+          buf.pop();
+          workBoard[cell] = -1;
+          usedCell[cell] = 0;
+        }
+      }
+
+      // Branch 2: skip remaining dice in this group (only possible if remaining groups suffice)
+      if (remAfterThisGroup >= needMore) {
+        dfs(groupIdx + 1, 0, -1, totalPlaced);
+      }
+    }
+
+    dfs(0, 0, -1, 0);
+  }
+
+  function makePostBoard(workBoard, clearedMask) {
+    const post = new Int8Array(BOARD_CELLS);
+    let emptyAfter = 0;
+    for (let i = 0; i < BOARD_CELLS; i++) {
+      if (workBoard[i] >= 0 && (clearedMask & (1 << i)) === 0) {
+        post[i] = workBoard[i];
+      } else {
+        post[i] = -1;
+        emptyAfter++;
+      }
+    }
+    return { post, emptyAfter };
+  }
+
+  function buildLockedMask(boardCodes) {
+    let mask = 0;
+    for (let i = 0; i < BOARD_CELLS; i++) {
+      if (boardCodes[i] >= 0) mask |= 1 << i;
+    }
+    return mask;
   }
 
   function computeHint(state, options = {}) {
@@ -629,8 +733,13 @@
 
     const { boardCodes, lockedMask } = encodeState(state);
     const emptyCells = [];
+    let filledCount = 0;
     for (let i = 0; i < BOARD_CELLS; i++) {
-      if (boardCodes[i] < 0) emptyCells.push(i);
+      if (boardCodes[i] < 0) {
+        emptyCells.push(i);
+      } else {
+        filledCount++;
+      }
     }
 
     if (state.tray.length === 0) {
@@ -642,173 +751,325 @@
     }
 
     const topK = options.topK || 24;
+    const partialTopK = options.partialTopK || 16;
+    const step1Cap = options.step1Cap || 20;
     const sampleCount = options.sampleCount || 40;
-    const targetCount = Math.min(state.tray.length, emptyCells.length);
-    const trayCodes = state.tray.map(dieToCode);
-    const stab = getStabilizerSyms(boardCodes, lockedMask);
-    const orbitReps = getOrbitReps(emptyCells, stab);
-    const orbitRepSet = new Set(orbitReps);
-
     const hasJokerInHand = state.jokers > 0;
+
+    const trayItems = state.tray.map((die, idx) => ({
+      trayIndex: idx,
+      die,
+      code: dieToCode(die),
+    }));
+
     const fullTop = [];
     const partialTop = [];
+    const step1Pool = [];
+    const seenStep1Keys = new Set();
     let evaluatedCount = 0;
 
-    const workBoard = new Int8Array(boardCodes);
-    const postBoard = new Int8Array(BOARD_CELLS);
-    const usedCell = new Uint8Array(BOARD_CELLS);
+    // Helper: solve Step 2 (and optional nested 1-die Step 3 chain) exactly on the changed board
+    function solveRemainingHandExact(step1Cand, remainingItems, outList, maxOutPerStep1) {
+      const localBest = [];
+      const baseBoard = step1Cand.postBoard;
+      const baseLocked = buildLockedMask(baseBoard);
+      const baseEmpty = step1Cand.emptyAfter;
 
-    function evaluateAndRecord(placements, isPartialLock, remainingCodes) {
+      if (remainingItems.length === 0 || baseEmpty === 0) {
+        const avoids = baseEmpty > 0 || (hasJokerInHand && hasNonJoker(baseBoard));
+        const pot = computeAnalyticalPotential(baseBoard, baseEmpty);
+        localBest.push({
+          placements: step1Cand.placements,
+          isPartialLock: true,
+          immediateClears: step1Cand.clears1,
+          immediateScore: step1Cand.score1,
+          immediateAllClear: step1Cand.isAllClear1,
+          followUpClears: 0,
+          followUpScore: 0,
+          totalHandClears: step1Cand.clears1,
+          totalHandScore: step1Cand.score1,
+          finalBoard: baseBoard,
+          finalEmpty: baseEmpty,
+          avoidsGameOver: avoids,
+          stage1Score: step1Cand.score1 + pot,
+        });
+      } else {
+        const step2Target = Math.min(remainingItems.length, baseEmpty);
+
+        // 2a. Direct exact placement of remainingItems on postBoard
+        enumerateExactPlacements(baseBoard, baseLocked, remainingItems, step2Target, (wBoard) => {
+          evaluatedCount++;
+          const ev2 = evaluateBoardFast(wBoard, baseLocked);
+          const score2 = ev2.totalPoints + (ev2.isAllClear ? ALL_CLEAR_BONUS : 0);
+          const clears2 = ev2.clearedCount;
+          const { post: finalBoard, emptyAfter: finalEmpty } = makePostBoard(wBoard, ev2.clearedMask);
+
+          const totalHandClears = step1Cand.clears1 + clears2;
+          const totalHandScore = step1Cand.score1 + score2;
+          const avoids = finalEmpty > 0 || (hasJokerInHand && hasNonJoker(finalBoard));
+          const pot = computeAnalyticalPotential(finalBoard, finalEmpty);
+
+          insertTopK(
+            localBest,
+            {
+              placements: step1Cand.placements,
+              isPartialLock: true,
+              immediateClears: step1Cand.clears1,
+              immediateScore: step1Cand.score1,
+              immediateAllClear: step1Cand.isAllClear1,
+              followUpClears: clears2,
+              followUpScore: score2,
+              totalHandClears,
+              totalHandScore,
+              finalBoard,
+              finalEmpty,
+              avoidsGameOver: avoids,
+              stage1Score: totalHandScore + pot,
+            },
+            maxOutPerStep1,
+            compareStage1
+          );
+        });
+
+        // 2b. Nested 1-die clear (3-step chain) when remainingItems.length >= 2
+        if (remainingItems.length >= 2) {
+          const seenCode = new Set();
+          const tmpBoard = new Int8Array(baseBoard);
+          for (let ri = 0; ri < remainingItems.length; ri++) {
+            const item = remainingItems[ri];
+            if (seenCode.has(item.code)) continue;
+            seenCode.add(item.code);
+
+            for (let c = 0; c < BOARD_CELLS; c++) {
+              if (tmpBoard[c] >= 0) continue;
+              // Must complete at least one 3-filled group to trigger a clear
+              const adj = CELL_TO_GROUPS[c];
+              let completesAny = false;
+              for (let a = 0; a < adj.length; a++) {
+                const g = GROUPS_20[adj[a]];
+                let emptyInG = 0;
+                for (let k = 0; k < 4; k++) {
+                  if (g[k] !== c && tmpBoard[g[k]] < 0) emptyInG++;
+                }
+                if (emptyInG === 0) {
+                  completesAny = true;
+                  break;
+                }
+              }
+              if (!completesAny) continue;
+
+              tmpBoard[c] = item.code;
+              const ev2a = evaluateBoardFast(tmpBoard, baseLocked);
+              if (ev2a.clearedCount > 0 && (ev2a.clearedMask & (1 << c)) !== 0) {
+                const score2a = ev2a.totalPoints + (ev2a.isAllClear ? ALL_CLEAR_BONUS : 0);
+                const clears2a = ev2a.clearedCount;
+                const { post: post2, emptyAfter: empty2 } = makePostBoard(tmpBoard, ev2a.clearedMask);
+                const locked2 = buildLockedMask(post2);
+                const restItems = remainingItems.filter((_, idx) => idx !== ri);
+                const target3 = Math.min(restItems.length, empty2);
+
+                if (empty2 > 0 && target3 > 0) {
+                  enumerateExactPlacements(post2, locked2, restItems, target3, (wBoard3) => {
+                    evaluatedCount++;
+                    const ev3 = evaluateBoardFast(wBoard3, locked2);
+                    const score3 = ev3.totalPoints + (ev3.isAllClear ? ALL_CLEAR_BONUS : 0);
+                    const clears3 = ev3.clearedCount;
+                    const { post: finalBoard, emptyAfter: finalEmpty } = makePostBoard(
+                      wBoard3,
+                      ev3.clearedMask
+                    );
+                    const followUpClears = clears2a + clears3;
+                    const followUpScore = score2a + score3;
+                    const totalHandClears = step1Cand.clears1 + followUpClears;
+                    const totalHandScore = step1Cand.score1 + followUpScore;
+                    const avoids = finalEmpty > 0 || (hasJokerInHand && hasNonJoker(finalBoard));
+                    const pot = computeAnalyticalPotential(finalBoard, finalEmpty);
+
+                    insertTopK(
+                      localBest,
+                      {
+                        placements: step1Cand.placements,
+                        isPartialLock: true,
+                        immediateClears: step1Cand.clears1,
+                        immediateScore: step1Cand.score1,
+                        immediateAllClear: step1Cand.isAllClear1,
+                        followUpClears,
+                        followUpScore,
+                        totalHandClears,
+                        totalHandScore,
+                        finalBoard,
+                        finalEmpty,
+                        avoidsGameOver: avoids,
+                        stage1Score: totalHandScore + pot,
+                      },
+                      maxOutPerStep1,
+                      compareStage1
+                    );
+                  });
+                }
+              }
+              tmpBoard[c] = -1;
+            }
+          }
+        }
+      }
+
+      for (let i = 0; i < localBest.length; i++) {
+        insertTopK(outList, localBest[i], partialTopK, compareStage1);
+      }
+    }
+
+    // 1. Full placements (targetCount = min(tray.length, emptyCells.length))
+    const targetCount = Math.min(trayItems.length, emptyCells.length);
+    enumerateExactPlacements(boardCodes, lockedMask, trayItems, targetCount, (wBoard, placedBuf) => {
       evaluatedCount++;
-      const ev = evaluateBoardFast(workBoard, lockedMask);
+      const ev = evaluateBoardFast(wBoard, lockedMask);
       const immediateScore = ev.totalPoints + (ev.isAllClear ? ALL_CLEAR_BONUS : 0);
       const immediateClears = ev.clearedCount;
+      const { post: postBoard, emptyAfter } = makePostBoard(wBoard, ev.clearedMask);
 
-      if (isPartialLock && immediateClears === 0) return;
-
-      let emptyAfter = 0;
-      for (let i = 0; i < BOARD_CELLS; i++) {
-        if (workBoard[i] >= 0 && (ev.clearedMask & (1 << i)) === 0) {
-          postBoard[i] = workBoard[i];
-        } else {
-          postBoard[i] = -1;
-          emptyAfter++;
+      // If fewer empty cells than tray dice AND placing here clears cells, route through 2-step solver!
+      if (targetCount < trayItems.length && immediateClears > 0) {
+        const usedIdx = new Uint8Array(trayItems.length);
+        for (let i = 0; i < placedBuf.length; i++) usedIdx[placedBuf[i].trayIndex] = 1;
+        const remainingItems = [];
+        const remainingCodes = [];
+        for (let i = 0; i < trayItems.length; i++) {
+          if (!usedIdx[i]) {
+            remainingItems.push(trayItems[i]);
+            remainingCodes.push(trayItems[i].code);
+          }
         }
+        const key = makeBoardKey(postBoard, remainingCodes);
+        if (!seenStep1Keys.has(key)) {
+          seenStep1Keys.add(key);
+          const pot = computeAnalyticalPotential(postBoard, emptyAfter);
+          insertTopK(
+            step1Pool,
+            {
+              placements: placedBuf.map((p) => ({
+                trayIndex: p.trayIndex,
+                cellIndex: p.cellIndex,
+                die: p.die,
+              })),
+              postBoard,
+              emptyAfter,
+              clears1: immediateClears,
+              score1: immediateScore,
+              isAllClear1: ev.isAllClear,
+              remainingItems,
+              rank1: immediateScore + pot,
+            },
+            step1Cap,
+            compareStep1Board
+          );
+        }
+        return;
       }
 
       const avoidsGameOver = emptyAfter > 0 || (hasJokerInHand && hasNonJoker(postBoard));
       const potential = computeAnalyticalPotential(postBoard, emptyAfter);
-      const stage1Score = immediateScore + potential;
 
-      const cand = {
-        placements: placements.slice(),
-        isPartialLock,
-        remainingCodes,
-        immediateClears,
-        immediateScore,
-        immediateAllClear: ev.isAllClear,
-        emptyAfter,
-        avoidsGameOver,
-        stage1Score,
-        postBoard: new Int8Array(postBoard),
-      };
+      insertTopK(
+        fullTop,
+        {
+          placements: placedBuf.map((p) => ({
+            trayIndex: p.trayIndex,
+            cellIndex: p.cellIndex,
+            die: p.die,
+          })),
+          isPartialLock: false,
+          immediateClears,
+          immediateScore,
+          immediateAllClear: ev.isAllClear,
+          followUpClears: 0,
+          followUpScore: 0,
+          totalHandClears: immediateClears,
+          totalHandScore: immediateScore,
+          finalBoard: postBoard,
+          finalEmpty: emptyAfter,
+          avoidsGameOver,
+          stage1Score: immediateScore + potential,
+        },
+        topK,
+        compareStage1
+      );
+    });
 
-      if (isPartialLock) {
-        insertTopK(partialTop, cand, 6, compareStage1Partial);
-      } else {
-        insertTopK(fullTop, cand, topK, compareStage1);
+    // 2. Partial-lock Step-1 enumeration (m = 1 .. min(tray.length - 1, emptyCells.length, 3))
+    if (trayItems.length >= 2 && emptyCells.length >= 1) {
+      const maxPartial = Math.min(trayItems.length - 1, emptyCells.length, 3);
+      const groups = groupTrayByCode(state.tray);
+      const suffixRem = new Int32Array(groups.length + 1);
+      for (let i = groups.length - 1; i >= 0; i--) {
+        suffixRem[i] = suffixRem[i + 1] + groups[i].indices.length;
       }
-    }
-
-    // 1. Full placements (targetCount dice from tray)
-    const groups = groupTrayByCode(state.tray);
-    const placementBuf = [];
-
-    function placeFromGroup(groupIdx, placedInGroup, minCellIdx, totalPlaced) {
-      if (totalPlaced === targetCount) {
-        const remaining = [];
-        if (targetCount < state.tray.length) {
-          const usedTray = new Uint8Array(state.tray.length);
-          for (let i = 0; i < placementBuf.length; i++) usedTray[placementBuf[i].trayIndex] = 1;
-          for (let i = 0; i < state.tray.length; i++) {
-            if (!usedTray[i]) remaining.push(trayCodes[i]);
-          }
-        }
-        evaluateAndRecord(placementBuf, false, remaining);
-        return;
-      }
-
-      const grp = groups[groupIdx];
-      const needMore = grp.indices.length - placedInGroup;
-      const canStillPlace = targetCount - totalPlaced;
-
-      // If tray has more dice than empty cells, allow skipping dice from this group
-      if (placedInGroup === grp.indices.length) {
-        placeFromGroup(groupIdx + 1, 0, -1, totalPlaced);
-        return;
-      }
-
-      // Compute remaining tray dice available after skipping this die
-      let remainingAfterGroups = 0;
-      for (let gi = groupIdx + 1; gi < groups.length; gi++) {
-        remainingAfterGroups += groups[gi].indices.length;
-      }
-      const maxTakeHere = Math.min(needMore, canStillPlace);
-      const minTakeHere = Math.max(0, canStillPlace - remainingAfterGroups);
-
-      // Branch A: place one more die from current group
-      if (maxTakeHere > 0) {
-        const trayIndex = grp.indices[placedInGroup];
-        const die = grp.dies[placedInGroup];
-        const code = grp.code;
-        const useOrbitFilter = totalPlaced === 0;
-
-        for (let ei = 0; ei < emptyCells.length; ei++) {
-          const cell = emptyCells[ei];
-          if (cell <= minCellIdx) continue;
-          if (usedCell[cell]) continue;
-          if (useOrbitFilter && !orbitRepSet.has(cell)) continue;
-
-          usedCell[cell] = 1;
-          workBoard[cell] = code;
-          placementBuf.push({ trayIndex, cellIndex: cell, die });
-
-          placeFromGroup(groupIdx, placedInGroup + 1, cell, totalPlaced + 1);
-
-          placementBuf.pop();
-          workBoard[cell] = -1;
-          usedCell[cell] = 0;
-        }
-      }
-
-      // Branch B: stop taking from this group (only when tray.length > emptyCells.length)
-      if (placedInGroup >= 0 && minTakeHere === 0 && maxTakeHere < needMore + 1) {
-        if (targetCount < state.tray.length && placedInGroup + remainingAfterGroups >= targetCount - totalPlaced + placedInGroup) {
-          placeFromGroup(groupIdx + 1, 0, -1, totalPlaced);
-        }
-      }
-    }
-
-    placeFromGroup(0, 0, -1, 0);
-
-    // 2. Partial-lock candidates (only those achieving immediate Prime clears)
-    if (state.tray.length >= 2 && emptyCells.length >= 1) {
-      const maxPartial = Math.min(state.tray.length - 1, emptyCells.length, 3);
-      const uniqueTrayIndices = [];
-      const seenCodes = new Set();
-      for (let i = 0; i < state.tray.length; i++) {
-        if (!seenCodes.has(trayCodes[i])) {
-          seenCodes.add(trayCodes[i]);
-          uniqueTrayIndices.push(i);
-        }
-      }
-
-      // Quick helper: only enumerate partial clears where at least one die completes a group
+      const workBoard = new Int8Array(boardCodes);
+      const usedCell = new Uint8Array(BOARD_CELLS);
       const pBuf = [];
-      function enumPartial(startTrayPos, depth, maxDepth, prevCode, prevCell) {
-        if (depth === maxDepth) {
-          const usedTray = new Uint8Array(state.tray.length);
-          for (let i = 0; i < pBuf.length; i++) usedTray[pBuf[i].trayIndex] = 1;
-          const remaining = [];
-          for (let i = 0; i < state.tray.length; i++) {
-            if (!usedTray[i]) remaining.push(trayCodes[i]);
+
+      function enumPartial(m, groupIdx, placedInGroup, minCellIdx, depth, placedMask) {
+        if (depth === m) {
+          evaluatedCount++;
+          const ev = evaluateBoardFast(workBoard, lockedMask);
+          if (ev.clearedCount === 0) return;
+
+          // Dominance pruning: every die placed in Step 1 must either be cleared
+          // or participate in a scoring group formed together with the clear.
+          if ((ev.scoredMask & placedMask) !== placedMask) return;
+
+          const { post: postBoard, emptyAfter } = makePostBoard(workBoard, ev.clearedMask);
+          const usedIdx = new Uint8Array(trayItems.length);
+          for (let i = 0; i < pBuf.length; i++) usedIdx[pBuf[i].trayIndex] = 1;
+          const remainingItems = [];
+          const remainingCodes = [];
+          for (let i = 0; i < trayItems.length; i++) {
+            if (!usedIdx[i]) {
+              remainingItems.push(trayItems[i]);
+              remainingCodes.push(trayItems[i].code);
+            }
           }
-          evaluateAndRecord(pBuf, true, remaining);
+
+          const key = makeBoardKey(postBoard, remainingCodes);
+          if (seenStep1Keys.has(key)) return;
+          seenStep1Keys.add(key);
+
+          const score1 = ev.totalPoints + (ev.isAllClear ? ALL_CLEAR_BONUS : 0);
+          const pot = computeAnalyticalPotential(postBoard, emptyAfter);
+          insertTopK(
+            step1Pool,
+            {
+              placements: pBuf.slice(),
+              postBoard,
+              emptyAfter,
+              clears1: ev.clearedCount,
+              score1,
+              isAllClear1: ev.isAllClear,
+              remainingItems,
+              rank1: score1 + pot,
+            },
+            step1Cap,
+            compareStep1Board
+          );
           return;
         }
+        if (groupIdx >= groups.length) return;
 
-        for (let ti = startTrayPos; ti < state.tray.length; ti++) {
-          const code = trayCodes[ti];
-          // Skip identical code at same depth
-          if (ti > startTrayPos && code === trayCodes[ti - 1] && ti !== startTrayPos) continue;
-          const startCellMin = code === prevCode ? prevCell : -1;
+        const grp = groups[groupIdx];
+        const needMore = m - depth;
+        const canTakeMore = grp.indices.length - placedInGroup;
+
+        if (canTakeMore > 0) {
+          const trayIndex = grp.indices[placedInGroup];
+          const die = grp.dies[placedInGroup];
+          const code = grp.code;
 
           for (let ei = 0; ei < emptyCells.length; ei++) {
             const cell = emptyCells[ei];
-            if (cell <= startCellMin || usedCell[cell]) continue;
+            if (cell <= minCellIdx || usedCell[cell]) continue;
 
-            // Prune: on last die of partial lock, require cell to be adjacent to a 3-filled group
-            if (depth === maxDepth - 1) {
+            // Prune last die of Step 1: must complete at least one 3-filled group
+            if (depth === m - 1) {
               const adj = CELL_TO_GROUPS[cell];
               let completesAny = false;
               for (let a = 0; a < adj.length; a++) {
@@ -827,28 +1088,30 @@
 
             usedCell[cell] = 1;
             workBoard[cell] = code;
-            pBuf.push({ trayIndex: ti, cellIndex: cell, die: state.tray[ti] });
+            pBuf.push({ trayIndex, cellIndex: cell, die });
 
-            enumPartial(ti + 1, depth + 1, maxDepth, code, cell);
+            enumPartial(m, groupIdx, placedInGroup + 1, cell, depth + 1, placedMask | (1 << cell));
 
             pBuf.pop();
             workBoard[cell] = -1;
             usedCell[cell] = 0;
           }
         }
-      }
 
-      // Limit partial search to avoid blowup on empty boards (no 3-filled group can exist anyway if < 1 die on board)
-      let filledCount = 0;
-      for (let i = 0; i < BOARD_CELLS; i++) {
-        if (boardCodes[i] >= 0) filledCount++;
-      }
-      if (filledCount + maxPartial >= 4) {
-        for (let m = 1; m <= maxPartial; m++) {
-          if (filledCount + m < 4) continue;
-          enumPartial(0, 0, m, -1, -1);
+        if (suffixRem[groupIdx + 1] >= needMore) {
+          enumPartial(m, groupIdx + 1, 0, -1, depth, placedMask);
         }
       }
+
+      for (let m = 1; m <= maxPartial; m++) {
+        if (filledCount + m < 4) continue;
+        enumPartial(m, 0, 0, -1, 0, 0);
+      }
+    }
+
+    // Solve exact Step 2 for every surviving Step-1 partial clear
+    for (let i = 0; i < step1Pool.length; i++) {
+      solveRemainingHandExact(step1Pool[i], step1Pool[i].remainingItems, partialTop, 2);
     }
 
     const candidates = fullTop.concat(partialTop);
@@ -856,7 +1119,8 @@
       return { ok: false, reason: 'no_candidates' };
     }
 
-    // Stage 2: Common Random Numbers simulation of next roll
+    // Stage 2: Common Random Numbers simulation of next roll AFTER the full hand finishes
+    const trayCodes = trayItems.map((t) => t.code);
     const seed = makeSeed(boardCodes, trayCodes, state.turn);
     const rng = mulberry32(seed);
     const samples = new Array(sampleCount);
@@ -871,24 +1135,17 @@
     let best = null;
     for (let i = 0; i < candidates.length; i++) {
       const cand = candidates[i];
-      const sim = simulateNextRolls(
-        cand.postBoard,
-        cand.emptyAfter,
-        samples,
-        cand.isPartialLock ? cand.remainingCodes : null
-      );
+      const sim = simulateNextRolls(cand.finalBoard, cand.finalEmpty, samples);
       cand.nextExpectedScore = sim.nextExpectedScore;
       cand.nextExpectedClears = sim.nextExpectedClears;
       cand.nextClearChance = sim.nextClearChance;
 
-      // Composite value: immediate score + expected next-roll score + clear value + space bonus
-      // Slight penalty on partial locks so full placements win ties naturally
+      // Apples-to-apples value over the entire hand + 1 next roll
       cand.totalValue =
-        cand.immediateScore +
+        cand.totalHandScore +
         cand.nextExpectedScore +
         cand.nextExpectedClears * 25 +
-        cand.emptyAfter * 2 -
-        (cand.isPartialLock ? 15 : 0);
+        cand.finalEmpty * 2;
 
       if (!best) {
         best = cand;
@@ -899,17 +1156,19 @@
         if (cand.avoidsGameOver) best = cand;
         continue;
       }
-      if (cand.immediateClears !== best.immediateClears) {
-        if (cand.immediateClears > best.immediateClears) best = cand;
+      if (cand.totalHandClears !== best.totalHandClears) {
+        if (cand.totalHandClears > best.totalHandClears) best = cand;
         continue;
       }
       if (cand.totalValue > best.totalValue + 1e-6) {
         best = cand;
       } else if (Math.abs(cand.totalValue - best.totalValue) <= 1e-6) {
-        if (cand.immediateScore > best.immediateScore) {
+        if (cand.isPartialLock !== best.isPartialLock) {
+          if (!cand.isPartialLock) best = cand;
+        } else if (cand.totalHandScore > best.totalHandScore) {
           best = cand;
         } else if (
-          cand.immediateScore === best.immediateScore &&
+          cand.totalHandScore === best.totalHandScore &&
           cand.nextExpectedScore > best.nextExpectedScore
         ) {
           best = cand;
@@ -929,6 +1188,10 @@
       immediateClears: best.immediateClears,
       immediateScore: best.immediateScore,
       immediateAllClear: best.immediateAllClear,
+      followUpClears: best.followUpClears,
+      followUpScore: best.followUpScore,
+      totalHandClears: best.totalHandClears,
+      totalHandScore: best.totalHandScore,
       nextExpectedScore: best.nextExpectedScore,
       nextExpectedClears: best.nextExpectedClears,
       nextClearChance: best.nextClearChance,

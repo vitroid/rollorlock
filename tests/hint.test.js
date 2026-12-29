@@ -157,9 +157,9 @@ test('hint selects partial lock when clearing immediately lets remaining dice sc
     { id: 402, color: 'yellow', value: 1, isJoker: false },
   ];
 
-  // Optimal play discovered by hint: place yellow 1 (402) at cell 3 FIRST to clear the yellow
+  // Optimal play discovered by 2-step solver: place yellow 1 (402) at cell 3 FIRST to clear the yellow
   // anti-diagonal (3,6,9,12 = 300+60=360 pts) while KEEPING row 0 intact so remaining red 2 (401)
-  // immediately completes same_color_quad in row 0 for a massive chain!
+  // immediately completes same_color_quad in row 0 (+600+ pts in Step 2) for a massive chain!
   const hint = H.computeHint(s);
   assert.equal(hint.ok, true);
   assert.equal(hint.avoidsGameOver, true);
@@ -167,7 +167,9 @@ test('hint selects partial lock when clearing immediately lets remaining dice sc
   assert.equal(hint.placements[0].cellIndex, 3);
   assert.equal(hint.placements[0].die.id, 402);
   assert.ok(hint.immediateClears >= 4);
-  assert.ok(hint.nextExpectedScore > 600);
+  assert.ok(hint.followUpClears >= 4);
+  assert.ok(hint.followUpScore >= 600);
+  assert.ok(hint.totalHandScore >= 960);
 });
 
 test('hint is deterministic and fast (< 300ms on empty 16-cell board)', () => {
@@ -183,4 +185,147 @@ test('hint is deterministic and fast (< 300ms on empty 16-cell board)', () => {
     h2.placements.map((p) => [p.trayIndex, p.cellIndex])
   );
   assert.equal(h1.nextExpectedScore, h2.nextExpectedScore);
+});
+
+test('2-step solver unblocks a covered cell for a 2nd Prime clear (8 clears vs 4)', () => {
+  const s = E.createGameState(makeRng([0.1]));
+  // Row 0: [R1, B2, G3, _] -> placing Y4 at cell 3 clears Row 0 (cells 0,1,2,3) and FREES cell 0!
+  s.board[0] = d('red', 1, true);
+  s.board[1] = d('blue', 2, true);
+  s.board[2] = d('green', 3, true);
+  // Col 0: [R1 (blocking!), G1, G2, G3] -> once cell 0 is freed, G4 completes same_color_straight (300 pts)!
+  s.board[4] = d('green', 1, true);
+  s.board[8] = d('green', 2, true);
+  s.board[12] = d('green', 3, true);
+  // Add harmless filler dice on board so nothing else forms accidental prime clears
+  s.board[5] = d('yellow', 2, true);
+  s.board[10] = d('blue', 4, true);
+
+  s.tray = [
+    { id: 601, color: 'yellow', value: 4, isJoker: false },
+    { id: 602, color: 'green', value: 4, isJoker: false },
+    { id: 603, color: 'yellow', value: 2, isJoker: false },
+    { id: 604, color: 'blue', value: 3, isJoker: false },
+  ];
+
+  const hint = H.computeHint(s);
+  assert.equal(hint.ok, true);
+  assert.equal(hint.isPartialLock, true);
+  // Step 1 places Y4 at cell 3 (clearing row 0, freeing cell 0) + bonus Y2 at 15 for extra +30 corners straight!
+  assert.ok(hint.placements.some((p) => p.die.id === 601 && p.cellIndex === 3));
+  assert.equal(hint.immediateClears, 4);
+  assert.ok(hint.followUpClears >= 4);
+  assert.ok(hint.totalHandClears >= 8);
+  assert.ok(hint.totalHandScore >= 520);
+  assert.ok(hint.elapsedMs < 300, `expected < 300ms, got ${hint.elapsedMs}ms`);
+});
+
+test('2-step solver finds multi-die Step-2 Prime combo across newly cleared cells', () => {
+  const s = E.createGameState(makeRng([0.1]));
+  // Row 0: [R2, R2, R2, _] -> placing R2 at cell 3 clears Row 0 (cells 0,1,2,3) for 600 pts!
+  s.board[0] = d('red', 2, true);
+  s.board[1] = d('red', 2, true);
+  s.board[2] = d('red', 2, true);
+  // Keep one locked B1 at cell 0? No, row 0 clears cells 0..3 completely.
+  // In Step 2, remaining 3 dice [B1, B2, B3] + locked B4 at cell 4? Wait: put B4 at cell 7 -> Col 3 [3,7,11,15]
+  // Or even cleaner: put B4 at cell 4 so Col 0 [0,4,8,12] or Row 0 [0,1,2,3] with B4 at cell 3?
+  // Put B4 locked at cell 4, and remaining tray [B1, B2, B3] can ALL go into cells [0, 8, 12] (Wait: Col 0)
+  // OR [0, 1, 2, 3] clears row 0, and remaining 3 dice [B3, B3, B3] + locked B3 at cell 4 -> Col 0 [0,4,8,12]!
+  s.board[4] = d('blue', 3, true);
+  s.board[7] = d('yellow', 1, true);
+  s.board[10] = d('green', 4, true);
+  s.tray = [
+    { id: 701, color: 'red', value: 2, isJoker: false },
+    { id: 702, color: 'blue', value: 3, isJoker: false },
+    { id: 703, color: 'blue', value: 3, isJoker: false },
+    { id: 704, color: 'blue', value: 3, isJoker: false },
+  ];
+
+  const hint = H.computeHint(s);
+  assert.equal(hint.ok, true);
+  assert.equal(hint.isPartialLock, true);
+  // Solver even discovers double-dipping Col 0 with two B3s (+60 same_color_triple) BEFORE row 0 clears cell 0,
+  // then placing the final B3 into freed cell 0 for +600 same_color_quad (1260 total vs 1200 naive)!
+  assert.ok(hint.placements.some((p) => p.die.id === 701 && p.cellIndex === 3));
+  assert.equal(hint.immediateClears, 4);
+  assert.equal(hint.followUpClears, 4);
+  assert.equal(hint.totalHandClears, 8);
+  assert.ok(hint.totalHandScore >= 1260);
+});
+
+test('2-step partial lock (8 clears) beats 1-step 7-tile double prime clear', () => {
+  const s = E.createGameState(makeRng([0.1]));
+  // Setup A (2-step, 8 clears): Row 0 [R1, B2, G3, _] -> Y4 at 3 clears (0,1,2,3) freeing 0.
+  // Col 0 [_, G1, G2, G3] -> G4 at freed cell 0 clears (0,4,8,12) = 8 total!
+  s.board[0] = d('red', 1, true);
+  s.board[1] = d('blue', 2, true);
+  s.board[2] = d('green', 3, true);
+  s.board[4] = d('green', 1, true);
+  s.board[8] = d('green', 2, true);
+  s.board[12] = d('green', 3, true);
+  // Setup B (1-step, 7 clears): Sq(1,2) [6,7,10,11] & Col 3 [3,7,11,15] etc.
+  // Row 3 [13:B4, 14:B4, 15:B4] & Col 3 [7:B4, 11:B4, 15:B4] share cell 15? Wait: keep cell 3 empty!
+  // Actually simpler: keep 1-step 7-tile clear on cell 15 using B4 (row 2? no, row 3 has G3 at 12):
+  // Fill row 1..2 cols 1..2? Use 2x2 squares + col!
+  // Even simpler: tray has [Y4, G4, Y2, B3]; B4 already sits at 6, 7, 10, 14, 13 -> if B3? Let's put exact 7-clear for Y2 at cell 15:
+  //   Col 3? No, keep cell 3 free for Y4.
+  //   Put Y2 in row 3? 12 is G3, so put Y2 in two overlapping 2x2 squares:
+  //     Sq(1,1) = [5:Y2, 6:Y2, 9:Y2, 10:_]  -> with Y2 at 10, clears (5,6,9,10)
+  //     Sq(1,2) = [6:Y2, 7:Y2, 10:_, 11:Y2] -> with Y2 at 10, clears (6,7,10,11) -> 6 cells!
+  //     Sq(2,1) = [9:Y2, 10:_, 13:Y2, 14:Y2] -> with Y2 at 10, clears (5,6,7,9,10,11,13,14)! (8!)
+  //   So use 2 squares ONLY (6 cells) + let's verify 7-clear via row 2? Row 2 = [8:G2, ...].
+  //   Use 2x2 Sq(1,2) [6,7,10,11] (with 10 empty) + Col 2 [2:G3, 6:Y2, 10:_, 14:R4]? No, Row 2 [8..11].
+  //   Cleanest 1-step 7-clear: Sq(1,1) [5:Y2,6:Y2,9:Y2,10:_] + Sq(2,2) [10:_,11:Y2,14:Y2,15:Y2] = 7 unique cells (5,6,9,10,11,14,15)!
+  s.board[5] = d('yellow', 2, true);
+  s.board[6] = d('yellow', 2, true);
+  s.board[9] = d('yellow', 2, true);
+  s.board[11] = d('yellow', 2, true);
+  s.board[14] = d('yellow', 2, true);
+  s.board[15] = d('yellow', 2, true);
+  // Check no accidental pre-existing combos on board with 0 unlocked dice (ok).
+  s.tray = [
+    { id: 901, color: 'yellow', value: 4, isJoker: false },
+    { id: 902, color: 'green', value: 4, isJoker: false },
+    { id: 903, color: 'yellow', value: 2, isJoker: false },
+    { id: 904, color: 'blue', value: 3, isJoker: false },
+  ];
+
+  // Now placing Y2 at 10 clears 7 cells (Sq 1,1 + Sq 2,2) in 1 step!
+  // Placing Y4 at 3 clears Row 0 (4 cells) -> freeing 0 -> then G4 at 0 clears Col 0 (4 cells) AND Y2 at 10 clears 7 cells = 15 total!
+  // Verify the solver picks Y4 -> 3 (or Y2 -> 10) first and achieves >= 15 clears!
+  const hint = H.computeHint(s);
+  assert.equal(hint.ok, true);
+  assert.equal(hint.isPartialLock, true);
+  assert.ok(hint.totalHandClears >= 15, `expected >= 15 total clears, got ${hint.totalHandClears}`);
+  assert.ok(hint.followUpClears >= 4);
+  assert.ok(hint.elapsedMs < 300, `expected < 300ms, got ${hint.elapsedMs}ms`);
+});
+
+test('no unnecessary partial lock when 1-step full placement achieves identical optimal outcome', () => {
+  const s = E.createGameState(makeRng([0.1]));
+  // Row 0: [R1, R1, R1, _] -> R1 clears row 0 (4 cells), remaining 3 dice are diverse with no Step-2 chain
+  s.board[0] = d('red', 1, true);
+  s.board[1] = d('red', 1, true);
+  s.board[2] = d('red', 1, true);
+  // Fill most of board leaving only cells 3, 13, 14, 15 empty so remaining dice can't chain in Step 2
+  const filler = [
+    d('blue', 2, true), d('green', 3, true), d('yellow', 4, true), d('blue', 1, true),
+    d('green', 4, true), d('yellow', 1, true), d('blue', 4, true), d('red', 3, true),
+    d('yellow', 2, true),
+  ];
+  for (let i = 0; i < 9; i++) s.board[i + 4] = filler[i];
+  s.tray = [
+    { id: 801, color: 'red', value: 1, isJoker: false },
+    { id: 802, color: 'green', value: 2, isJoker: false },
+    { id: 803, color: 'blue', value: 3, isJoker: false },
+    { id: 804, color: 'yellow', value: 4, isJoker: false },
+  ];
+
+  const hint = H.computeHint(s);
+  assert.equal(hint.ok, true);
+  assert.equal(hint.totalHandClears >= 4, true);
+  // Unless a true 2-step chain beats the 1-step placement, it should stay 1-step full placement
+  if (hint.followUpClears === 0 && hint.totalHandClears === 4) {
+    assert.equal(hint.isPartialLock, false);
+  }
 });

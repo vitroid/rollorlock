@@ -365,7 +365,11 @@
       let text = '';
       if (activeHint.isPartialLock) {
         const steps = activeHint.placements.map((_, idx) => `${idx + 1}`).join('・');
-        text = `💡 まず ${steps} を置いて途中ロック！即時 ${activeHint.immediateClears}マス消去（+${activeHint.immediateScore}点）＋ 続きの期待値 +${expScore}点`;
+        if (activeHint.followUpClears > 0) {
+          text = `💡 2手読み：まず ${steps} で途中ロック（${activeHint.immediateClears}マス消去 +${activeHint.immediateScore}点）→ 残り配置で計${activeHint.totalHandClears}マス消去（計+${activeHint.totalHandScore}点）＋ 次ロール期待値 +${expScore}点`;
+        } else {
+          text = `💡 2手読み：まず ${steps} で途中ロック（${activeHint.immediateClears}マス消去 +${activeHint.immediateScore}点）→ 残り配置後 次ロール期待値 +${expScore}点（消去率 ${clearPct}%）`;
+        }
       } else if (activeHint.immediateClears > 0) {
         text = `💡 即時 ${activeHint.immediateClears}マス消去（+${activeHint.immediateScore}点）＋ 次ロール期待値 +${expScore}点（消去率 ${clearPct}%）`;
       } else {
