@@ -269,6 +269,22 @@
     bestValueEl.textContent = String(Math.max(bestScore, state.score));
     turnValueEl.textContent = String(state.turn);
 
+    // Hint maps (prepared before Joker bar so Joker slots can display step badges)
+    const hintByCell = new Map();
+    const hintByTray = new Map();
+    const jokerHintSteps = [];
+    if (activeHint && activeHint.ok) {
+      activeHint.placements.forEach((p, idx) => {
+        const step = idx + 1;
+        hintByCell.set(p.cellIndex, { step, die: p.die, isJoker: Boolean(p.isJoker) });
+        if (p.isJoker) {
+          jokerHintSteps.push(step);
+        } else {
+          hintByTray.set(p.trayIndex, step);
+        }
+      });
+    }
+
     // Joker bar
     jokerSlotsEl.innerHTML = '';
     for (let i = 0; i < E.MAX_JOKERS; i++) {
@@ -280,6 +296,18 @@
       btn.textContent = hasJoker ? '★' : '☆';
       btn.disabled = !hasJoker || state.gameOver || isAnimating;
       btn.setAttribute('aria-label', hasJoker ? 'ジョーカーを選択' : '空きジョーカー枠');
+      // Attach hint badge(s) onto rightmost available Joker slot(s)
+      if (hasJoker && jokerHintSteps.length > 0) {
+        const offsetFromRight = state.jokers - 1 - i;
+        if (offsetFromRight < jokerHintSteps.length) {
+          const stepNum = jokerHintSteps[offsetFromRight];
+          const badge = document.createElement('span');
+          badge.className = 'hint-step-badge';
+          badge.setAttribute('aria-hidden', 'true');
+          badge.textContent = String(stepNum);
+          btn.appendChild(badge);
+        }
+      }
       if (hasJoker) {
         btn.addEventListener('pointerdown', (e) => startPointerInteraction(e, { kind: 'joker' }, btn));
       }
@@ -297,16 +325,6 @@
     jokerProgressBarEl.setAttribute('aria-valuenow', String(pct));
     jokerProgressFillEl.style.width = `${pct}%`;
 
-    // Hint maps
-    const hintByCell = new Map();
-    const hintByTray = new Map();
-    if (activeHint && activeHint.ok) {
-      activeHint.placements.forEach((p, idx) => {
-        const step = idx + 1;
-        hintByCell.set(p.cellIndex, { step, die: p.die });
-        hintByTray.set(p.trayIndex, step);
-      });
-    }
     btnHint.disabled = state.gameOver || isAnimating;
     btnHint.setAttribute('aria-pressed', activeHint ? 'true' : 'false');
     btnHint.setAttribute('aria-label', activeHint ? 'ヒントを隠す' : 'ヒントを表示');
@@ -318,18 +336,20 @@
       const cellData = state.board[i];
       const cellEl = document.createElement('div');
       const isJokerTarget = jokerSelected && (!cellData || !cellData.isJoker);
-      const hintInfo = !cellData ? hintByCell.get(i) : null;
-      cellEl.className = `board-cell ${cellData ? 'is-occupied' : 'is-empty'}${isJokerTarget ? ' joker-target' : ''}${hintInfo ? ' is-hint-target' : ''}`;
+      const hintInfo = hintByCell.get(i) || null;
+      const isEmptyHint = Boolean(!cellData && hintInfo);
+      const isOverlayHint = Boolean(cellData && hintInfo && hintInfo.isJoker);
+      cellEl.className = `board-cell ${cellData ? 'is-occupied' : 'is-empty'}${isJokerTarget ? ' joker-target' : ''}${isEmptyHint ? ' is-hint-target' : ''}${isOverlayHint ? ' is-hint-joker-overlay' : ''}`;
       cellEl.dataset.cellIndex = String(i);
       cellEl.setAttribute('role', 'gridcell');
 
       if (!cellData) {
-        cellEl.setAttribute(
-          'aria-label',
-          hintInfo
-            ? `空きマス ${i + 1}（ヒント${hintInfo.step}: ${COLOR_LABELS[hintInfo.die.color]}の${hintInfo.die.value}）`
-            : `空きマス ${i + 1}`
-        );
+        const labelText = hintInfo
+          ? hintInfo.isJoker
+            ? `空きマス ${i + 1}（ヒント${hintInfo.step}: ジョーカー）`
+            : `空きマス ${i + 1}（ヒント${hintInfo.step}: ${COLOR_LABELS[hintInfo.die.color]}の${hintInfo.die.value}）`
+          : `空きマス ${i + 1}`;
+        cellEl.setAttribute('aria-label', labelText);
         if (hintInfo) {
           const ghostEl = createDieElement(hintInfo.die, {});
           ghostEl.classList.add('hint-ghost');
@@ -354,6 +374,22 @@
           dieEl.addEventListener('click', () => handleEmptyCellClick(i));
         }
         cellEl.appendChild(dieEl);
+        if (isOverlayHint) {
+          const ov = document.createElement('div');
+          ov.className = 'hint-joker-overlay';
+          ov.setAttribute('aria-hidden', 'true');
+          const star = document.createElement('span');
+          star.className = 'hint-joker-star';
+          star.textContent = '★';
+          const tag = document.createElement('span');
+          tag.className = 'hint-joker-tag';
+          tag.textContent = '上書';
+          const badge = document.createElement('span');
+          badge.className = 'hint-step-badge';
+          badge.textContent = String(hintInfo.step);
+          ov.append(star, tag, badge);
+          cellEl.appendChild(ov);
+        }
       }
       boardGridEl.appendChild(cellEl);
     }
@@ -362,19 +398,33 @@
     if (activeHint && activeHint.ok) {
       const clearPct = Math.round(activeHint.nextClearChance * 100);
       const expScore = Math.round(activeHint.nextExpectedScore);
+      const jokerPrefixes = {
+        rescue: '💡 ★救済：',
+        refund: '💡 ★使用（得点で即回収）：',
+        cap: '💡 ★上限活用：',
+        crowded: '💡 ★盤面整理：',
+        big_combo: '💡 ★大チャンス：',
+      };
+      const prefix =
+        activeHint.jokersUsed > 0
+          ? jokerPrefixes[activeHint.jokerReason] || '💡 ★使用：'
+          : '💡 ';
+      const keepSuffix =
+        state.jokers > 0 && activeHint.jokersUsed === 0 ? '（★温存）' : '';
+
       let text = '';
       if (activeHint.isPartialLock) {
         const steps = activeHint.placements.map((_, idx) => `${idx + 1}`).join('・');
         if (activeHint.followUpClears > 0) {
-          text = `💡 2手読み：まず ${steps} で途中ロック（${activeHint.immediateClears}マス消去 +${activeHint.immediateScore}点）→ 残り配置で計${activeHint.totalHandClears}マス消去（計+${activeHint.totalHandScore}点）＋ 次ロール期待値 +${expScore}点`;
+          text = `${prefix}2手読み：まず ${steps} で途中ロック（${activeHint.immediateClears}マス消去 +${activeHint.immediateScore}点）→ 残り配置で計${activeHint.totalHandClears}マス消去（計+${activeHint.totalHandScore}点）＋ 次ロール期待値 +${expScore}点${keepSuffix}`;
         } else {
-          text = `💡 2手読み：まず ${steps} で途中ロック（${activeHint.immediateClears}マス消去 +${activeHint.immediateScore}点）→ 残り配置後 次ロール期待値 +${expScore}点（消去率 ${clearPct}%）`;
+          text = `${prefix}2手読み：まず ${steps} で途中ロック（${activeHint.immediateClears}マス消去 +${activeHint.immediateScore}点）→ 残り配置後 次ロール期待値 +${expScore}点（消去率 ${clearPct}%）${keepSuffix}`;
         }
       } else if (activeHint.immediateClears > 0) {
-        text = `💡 即時 ${activeHint.immediateClears}マス消去（+${activeHint.immediateScore}点）＋ 次ロール期待値 +${expScore}点（消去率 ${clearPct}%）`;
+        text = `${prefix}即時 ${activeHint.immediateClears}マス消去（+${activeHint.immediateScore}点）＋ 次ロール期待値 +${expScore}点（消去率 ${clearPct}%）${keepSuffix}`;
       } else {
         const immText = activeHint.immediateScore > 0 ? `即時 +${activeHint.immediateScore}点 ＋ ` : '';
-        text = `💡 ${immText}次ロール期待値 +${expScore}点（消去率 ${clearPct}%）`;
+        text = `${prefix}${immText}次ロール期待値 +${expScore}点（消去率 ${clearPct}%）${keepSuffix}`;
       }
       hintBannerTextEl.textContent = text;
       hintBannerEl.hidden = false;

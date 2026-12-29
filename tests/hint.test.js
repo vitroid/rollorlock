@@ -329,3 +329,116 @@ test('no unnecessary partial lock when 1-step full placement achieves identical 
     assert.equal(hint.isPartialLock, false);
   }
 });
+
+test('Joker rescue: full board with 1 Joker overlays locked die to clear and survive', () => {
+  const s = E.createGameState(makeRng([0.5]));
+  const full = [
+    d('red', 1, true), d('blue', 2, true), d('red', 3, true), d('green', 1, true),
+    d('green', 4, true), d('yellow', 1, true), d('blue', 4, true), d('yellow', 3, true),
+    d('red', 2, true), d('green', 3, true), d('yellow', 2, true), d('red', 4, true),
+    d('blue', 1, true), d('yellow', 4, true), d('green', 2, true), d('blue', 3, true),
+  ];
+  for (let i = 0; i < 16; i++) s.board[i] = full[i];
+  s.tray = [];
+  s.jokers = 1;
+
+  const hint = H.computeHint(s);
+  assert.equal(hint.ok, true);
+  assert.equal(hint.avoidsGameOver, true);
+  assert.equal(hint.jokersUsed, 1);
+  assert.equal(hint.jokerReason, 'rescue');
+  assert.equal(hint.placements[0].isJoker, true);
+  assert.equal(hint.placements[0].overlaysLocked, true);
+  assert.ok(hint.immediateClears >= 4);
+});
+
+test('Joker rescue: full board needing 2 Jokers finds rescuing pair', () => {
+  const s = E.createGameState(makeRng([0.5]));
+  // Every single one of the 20 groups contains exactly two R1 and two B2:
+  // NO 1-Joker overlay can clear any group, while 2 Jokers immediately clear!
+  const full = [
+    d('red', 1, true),  d('blue', 2, true), d('red', 1, true),  d('blue', 2, true),
+    d('red', 1, true),  d('blue', 2, true), d('red', 1, true),  d('blue', 2, true),
+    d('blue', 2, true), d('red', 1, true),  d('blue', 2, true), d('red', 1, true),
+    d('blue', 2, true), d('red', 1, true),  d('blue', 2, true), d('red', 1, true),
+  ];
+  for (let i = 0; i < 16; i++) s.board[i] = full[i];
+  s.tray = [];
+  s.jokers = 2;
+
+  const hint = H.computeHint(s);
+  assert.equal(hint.ok, true);
+  assert.equal(hint.avoidsGameOver, true);
+  assert.equal(hint.jokersUsed, 2);
+  assert.equal(hint.jokerReason, 'rescue');
+  assert.ok(hint.immediateClears >= 4);
+});
+
+test('cap-aware Joker policy spends 1 Joker proactively when at MAX_JOKERS (3) with big quad/refund', () => {
+  const s = E.createGameState(makeRng([0.1]));
+  s.score = 100;
+  s.jokerMilestoneIndex = 0; // next milestone 250 -> spending 1 Joker on 450-pt quad refunds it to 3!
+  s.jokers = 3;
+  // Row 0 has 3 red 2s locked; cell 3 empty (450-pt same_color_quad with Joker!)
+  s.board[0] = d('red', 2, true);
+  s.board[1] = d('red', 2, true);
+  s.board[2] = d('red', 2, true);
+  s.board[5] = d('blue', 1, true);
+  s.board[10] = d('green', 3, true);
+  s.tray = [
+    { id: 1001, color: 'yellow', value: 4, isJoker: false },
+    { id: 1002, color: 'blue', value: 3, isJoker: false },
+    { id: 1003, color: 'green', value: 1, isJoker: false },
+    { id: 1004, color: 'yellow', value: 2, isJoker: false },
+  ];
+
+  const hint = H.computeHint(s);
+  assert.equal(hint.ok, true);
+  assert.equal(hint.jokersUsed, 1);
+  assert.ok(hint.jokerReason === 'refund' || hint.jokerReason === 'cap');
+  assert.equal(hint.jokersAfter, 3);
+  assert.ok(hint.immediateClears >= 4);
+  assert.ok(hint.elapsedMs < 300, `expected < 300ms, got ${hint.elapsedMs}ms`);
+});
+
+test('conserves last Joker (jokers === 1) on spacious board when only weak Joker clear exists', () => {
+  const s = E.createGameState(makeRng([0.1]));
+  s.score = 260;
+  s.jokerMilestoneIndex = 1; // next milestone 750; weak +113 clear does NOT refund Joker
+  s.jokers = 1;
+  s.board[0] = d('red', 1, true);
+  s.board[1] = d('blue', 2, true);
+  s.board[2] = d('green', 3, true);
+  s.board[12] = d('yellow', 4, true);
+  s.board[13] = d('yellow', 4, true);
+  s.tray = [
+    { id: 1101, color: 'red', value: 2, isJoker: false },
+    { id: 1102, color: 'red', value: 2, isJoker: false },
+    { id: 1103, color: 'blue', value: 3, isJoker: false },
+    { id: 1104, color: 'blue', value: 3, isJoker: false },
+  ];
+
+  const hint = H.computeHint(s);
+  assert.equal(hint.ok, true);
+  assert.equal(hint.jokersUsed, 0);
+  assert.equal(hint.jokerReason, null);
+});
+
+test('locked-mask correctness: overlaying Joker on locked cell in all-locked row still scores', () => {
+  const s = E.createGameState(makeRng([0.1]));
+  s.jokers = 1;
+  s.tray = [];
+  // All 4 cells in Row 0 locked; overlaying cell 3 with Joker gives same_color_quad (450 pts)
+  s.board[0] = d('red', 2, true);
+  s.board[1] = d('red', 2, true);
+  s.board[2] = d('red', 2, true);
+  s.board[3] = d('blue', 4, true);
+
+  const hint = H.computeHint(s);
+  assert.equal(hint.ok, true);
+  assert.equal(hint.jokersUsed, 1);
+  assert.equal(hint.placements[0].cellIndex, 3);
+  assert.equal(hint.immediateScore, 450 + E.ALL_CLEAR_BONUS);
+  assert.equal(hint.immediateAllClear, true);
+  assert.equal(hint.immediateClears, 4);
+});
