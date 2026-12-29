@@ -90,7 +90,7 @@
             <div class="dice-tray" id="dice-tray" aria-label="今回のダイス"></div>
             <div class="action-buttons">
               <button type="button" class="btn-secondary" id="btn-reset-turn" disabled>戻す</button>
-              <button type="button" class="btn-primary" id="btn-lock-roll" disabled>あと 4 個配置</button>
+              <button type="button" class="btn-primary" id="btn-lock-roll" disabled>ダイスを配置</button>
             </div>
           </div>
         </div>
@@ -127,7 +127,7 @@
         <h2>基本ルール</h2>
         <ul class="rules-list">
           <li>4色（赤・青・緑・黄）× 数字1〜4のダイスを <strong>4×4盤面</strong> に配置します。</li>
-          <li>毎ターン配られたダイスをすべて配置し、<strong>LOCK &amp; ROLL</strong> を押すと固定されて採点されます。</li>
+          <li>1個以上置けば途中で <strong>ロック</strong> して採点・消去でき、残りのダイスは手元に残ります（全部置き切ると <strong>LOCK &amp; ROLL</strong> で次がロールされます）。</li>
           <li>すでに固定（ロック）済みのダイスだけで構成されている役は再カウントされません。</li>
           <li><strong>判定対象（全20グループ）</strong>：縦4列・横4列・斜め2本・2×2ブロック全9箇所・四隅1箇所。</li>
           <li>全消去（盤面のダイスがすべて消滅）すると <strong>+250点</strong> のオールクリアボーナス！</li>
@@ -140,6 +140,7 @@
         <ul class="rules-list">
           <li>累計スコアのマイルストーン（250 / 750 / 1500 / 2500 / 4000 / 6000…以降+2500ごと）で獲得できます（最大3個保持）。</li>
           <li>どの色・どの数字としても扱えるワイルドカードですが、含まれる役の得点はジョーカー1個につき <strong>-25%</strong> になります。</li>
+          <li>空きマスだけでなく、盤面にあるダイス（ロック済み含む）の上にも重ねて上書き配置できます（確定前ならタップ／「戻す」で元のダイスに戻ります）。</li>
           <li>3個保持した状態でさらにマイルストーンを達成すると <strong>+200点</strong> ボーナス。</li>
           <li>キーボード操作：<code>1</code>〜<code>4</code> ダイス選択 / <code>J</code> ジョーカー選択 / <code>Z</code> 戻す / <code>Enter</code> 確定。</li>
         </ul>

@@ -360,6 +360,13 @@
     return count;
   }
 
+  function hasNonJokerOnBoard(board) {
+    for (let i = 0; i < BOARD_CELLS; i++) {
+      if (board[i] !== null && !board[i].isJoker) return true;
+    }
+    return false;
+  }
+
   function createGameState(rng = Math.random) {
     const state = {
       board: new Array(BOARD_CELLS).fill(null),
@@ -400,18 +407,35 @@
     if (state.gameOver) return { ok: false, reason: 'game_over' };
     if (state.jokers <= 0) return { ok: false, reason: 'no_jokers' };
     if (cellIndex < 0 || cellIndex >= BOARD_CELLS) return { ok: false, reason: 'invalid_cell' };
-    if (state.board[cellIndex] !== null) return { ok: false, reason: 'occupied' };
+
+    const existing = state.board[cellIndex];
+    if (existing && existing.isJoker) return { ok: false, reason: 'already_joker' };
 
     state.jokers--;
+    let replacedDie = null;
+    let overwrittenLocked = false;
+    if (existing && !existing.locked) {
+      state.tray.push({
+        id: existing.id,
+        color: existing.color,
+        value: existing.value,
+        isJoker: false,
+      });
+    } else if (existing && existing.locked) {
+      replacedDie = existing;
+      overwrittenLocked = true;
+    }
+
     const joker = {
       id: state.nextDieId++,
       color: null,
       value: null,
       isJoker: true,
       locked: false,
+      replacedDie,
     };
     state.board[cellIndex] = joker;
-    return { ok: true, die: joker };
+    return { ok: true, die: joker, overwrittenLocked };
   }
 
   function moveUnlockedDie(state, fromCell, toCell) {
@@ -425,7 +449,48 @@
     if (!src || src.locked) return { ok: false, reason: 'not_movable' };
 
     const dst = state.board[toCell];
+
+    if (src.isJoker) {
+      if (dst && dst.isJoker) return { ok: false, reason: 'already_joker' };
+      const restore = src.replacedDie || null;
+
+      if (!dst) {
+        state.board[fromCell] = restore;
+        src.replacedDie = null;
+        state.board[toCell] = src;
+        return { ok: true, swapped: false };
+      }
+
+      if (dst.locked) {
+        state.board[fromCell] = restore;
+        src.replacedDie = dst;
+        state.board[toCell] = src;
+        return { ok: true, swapped: false, overwrittenLocked: true };
+      }
+
+      // dst is unlocked normal die
+      if (!restore) {
+        state.board[toCell] = src;
+        state.board[fromCell] = dst;
+        return { ok: true, swapped: true };
+      }
+
+      // restore original locked die at fromCell, return unlocked dst to tray
+      state.board[fromCell] = restore;
+      state.tray.push({
+        id: dst.id,
+        color: dst.color,
+        value: dst.value,
+        isJoker: false,
+      });
+      src.replacedDie = null;
+      state.board[toCell] = src;
+      return { ok: true, swapped: false, returnedDisplaced: true };
+    }
+
+    // src is an unlocked normal die
     if (dst && dst.locked) return { ok: false, reason: 'target_locked' };
+    if (dst && dst.isJoker && dst.replacedDie) return { ok: false, reason: 'target_locked' };
 
     state.board[toCell] = src;
     state.board[fromCell] = dst || null;
@@ -439,10 +504,11 @@
     const die = state.board[cellIndex];
     if (!die || die.locked) return { ok: false, reason: 'not_returnable' };
 
-    state.board[cellIndex] = null;
     if (die.isJoker) {
+      state.board[cellIndex] = die.replacedDie || null;
       state.jokers++;
     } else {
+      state.board[cellIndex] = null;
       state.tray.push({
         id: die.id,
         color: die.color,
@@ -468,9 +534,7 @@
 
   function canLockAndRoll(state) {
     if (state.gameOver) return false;
-    const unlockedCount = countUnlockedDice(state.board);
-    if (unlockedCount <= 0) return false;
-    return state.tray.length === 0 || countEmptyCells(state.board) === 0;
+    return countUnlockedDice(state.board) > 0;
   }
 
   function lockAndRoll(state, rng = Math.random) {
@@ -479,12 +543,13 @@
     }
 
     const evalResult = evaluateBoard(state.board);
-    const discardedTrayCount = state.tray.length;
-    state.tray = [];
 
     for (let i = 0; i < BOARD_CELLS; i++) {
       if (state.board[i] !== null) {
         state.board[i].locked = true;
+        if ('replacedDie' in state.board[i]) {
+          state.board[i].replacedDie = null;
+        }
       }
     }
 
@@ -518,16 +583,24 @@
 
     const emptyCount = countEmptyCells(state.board);
     const rolledDice = [];
+    let didRoll = false;
+    let needsJokerRescue = false;
+
     if (emptyCount === 0) {
-      state.gameOver = true;
-      state.tray = [];
-    } else {
+      if (state.jokers > 0 && hasNonJokerOnBoard(state.board)) {
+        needsJokerRescue = true;
+      } else {
+        state.gameOver = true;
+        state.tray = [];
+      }
+    } else if (state.tray.length === 0) {
       const nextRollCount = Math.min(ROLL_SIZE, emptyCount);
       for (let i = 0; i < nextRollCount; i++) {
         const die = rollOneDie(state, rng);
         state.tray.push(die);
         rolledDice.push(die);
       }
+      didRoll = true;
       state.turn++;
     }
 
@@ -539,9 +612,10 @@
       turnPoints,
       jokersEarned,
       maxJokerBonusCount,
-      discardedTrayCount,
       isAllClear: evalResult.isAllClear,
       rolledDice,
+      didRoll,
+      needsJokerRescue,
       gameOver: state.gameOver,
     };
   }
@@ -570,6 +644,7 @@
     getJokerProgress,
     countEmptyCells,
     countUnlockedDice,
+    hasNonJokerOnBoard,
     evaluateGroup,
     evaluateBoard,
     createGameState,

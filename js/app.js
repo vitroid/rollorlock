@@ -97,7 +97,11 @@
     el.className = 'die';
     if (die.isJoker) {
       el.classList.add('die-joker');
-      el.setAttribute('aria-label', 'ジョーカー');
+      if (!die.locked && die.replacedDie) {
+        el.setAttribute('aria-label', 'ジョーカー（既存ダイスに重ね中・タップで元に戻す）');
+      } else {
+        el.setAttribute('aria-label', 'ジョーカー');
+      }
     } else {
       el.classList.add(`die-${die.color}`);
       el.setAttribute('aria-label', `${COLOR_LABELS[die.color]}の${die.value}`);
@@ -123,6 +127,14 @@
       el.appendChild(sym);
     }
 
+    if (die.isJoker && !die.locked && die.replacedDie) {
+      const ov = document.createElement('span');
+      ov.className = 'die-overlay-badge';
+      ov.setAttribute('aria-hidden', 'true');
+      ov.textContent = '上書';
+      el.appendChild(ov);
+    }
+
     const val = document.createElement('span');
     val.className = 'die-value';
     val.textContent = die.isJoker ? '★' : String(die.value);
@@ -139,8 +151,12 @@
         selection = null;
       }
     }
-    if (!selection && state.tray.length > 0 && E.countEmptyCells(state.board) > 0) {
-      selection = { kind: 'tray', index: 0 };
+    if (!selection) {
+      if (E.countEmptyCells(state.board) === 0 && state.jokers > 0 && E.hasNonJokerOnBoard(state.board)) {
+        selection = { kind: 'joker' };
+      } else if (state.tray.length > 0 && E.countEmptyCells(state.board) > 0) {
+        selection = { kind: 'tray', index: 0 };
+      }
     }
   }
 
@@ -276,11 +292,13 @@
     jokerProgressFillEl.style.width = `${pct}%`;
 
     // Board
+    const jokerSelected = Boolean(selection && selection.kind === 'joker' && state.jokers > 0);
     boardGridEl.innerHTML = '';
     for (let i = 0; i < E.BOARD_CELLS; i++) {
       const cellData = state.board[i];
       const cellEl = document.createElement('div');
-      cellEl.className = `board-cell ${cellData ? 'is-occupied' : 'is-empty'}`;
+      const isJokerTarget = jokerSelected && (!cellData || !cellData.isJoker);
+      cellEl.className = `board-cell ${cellData ? 'is-occupied' : 'is-empty'}${isJokerTarget ? ' joker-target' : ''}`;
       cellEl.dataset.cellIndex = String(i);
       cellEl.setAttribute('role', 'gridcell');
 
@@ -296,6 +314,8 @@
           dieEl.addEventListener('pointerdown', (e) =>
             startPointerInteraction(e, { kind: 'board', index: i }, dieEl)
           );
+        } else if (isJokerTarget) {
+          dieEl.addEventListener('click', () => handleEmptyCellClick(i));
         }
         cellEl.appendChild(dieEl);
       }
@@ -392,20 +412,26 @@
 
     btnResetTurn.disabled = unlockedCount === 0 || state.gameOver || isAnimating;
     btnLockRoll.disabled = !ready || isAnimating;
+    btnLockRoll.classList.remove('is-partial');
 
     if (state.gameOver) {
       btnLockRoll.textContent = 'GAME OVER';
       trayHintEl.textContent = 'リトライで再挑戦できます';
-    } else if (ready) {
-      btnLockRoll.textContent = 'LOCK & ROLL';
-      trayHintEl.textContent = 'Enter またはボタンで確定';
-    } else if (state.tray.length > 0 && emptyCount === 0) {
-      btnLockRoll.textContent = '盤面満杯';
-      trayHintEl.textContent = 'ジョーカー等で整理してください';
+    } else if (unlockedCount === 0) {
+      if (emptyCount === 0 && state.jokers > 0 && E.hasNonJokerOnBoard(state.board)) {
+        btnLockRoll.textContent = '★を重ねて配置';
+        trayHintEl.textContent = '盤面満杯！ジョーカーを既存ダイスに重ねられます';
+      } else {
+        btnLockRoll.textContent = 'ダイスを配置';
+        trayHintEl.textContent = '1個以上置くとロック可能（タップ／ドラッグ）';
+      }
+    } else if (state.tray.length > 0) {
+      btnLockRoll.classList.add('is-partial');
+      btnLockRoll.textContent = `ロック（残り${state.tray.length}個）`;
+      trayHintEl.textContent = '置いた分だけ確定・消去（残りは手元に残ります）';
     } else {
-      const remaining = Math.min(state.tray.length, emptyCount);
-      btnLockRoll.textContent = `あと ${remaining} 個配置`;
-      trayHintEl.textContent = 'タップまたはドラッグで配置';
+      btnLockRoll.textContent = 'LOCK & ROLL';
+      trayHintEl.textContent = 'Enter またはボタンで確定＆次ロール';
     }
 
     // History
@@ -492,6 +518,18 @@
   function handleUnlockedBoardTap(cellIndex) {
     Sound.unlock();
     if (state.gameOver || isAnimating) return;
+
+    const target = state.board[cellIndex];
+    if (selection && selection.kind === 'joker' && target && !target.isJoker) {
+      const res = E.placeJoker(state, cellIndex);
+      if (res.ok) {
+        selection = null;
+        Sound.place();
+        render();
+        return;
+      }
+    }
+
     const res = E.returnUnlockedDie(state, cellIndex);
     if (res.ok) {
       Sound.returnDie();
@@ -584,10 +622,21 @@
         if (cellEl) {
           const idx = Number(cellEl.dataset.cellIndex);
           const targetDie = state.board[idx];
-          const canDrop =
-            source.kind === 'board'
-              ? idx !== source.index && (!targetDie || !targetDie.locked)
-              : targetDie === null;
+          let canDrop = false;
+          if (source.kind === 'joker') {
+            canDrop = !targetDie || !targetDie.isJoker;
+          } else if (source.kind === 'board') {
+            const srcDie = state.board[source.index];
+            if (srcDie && srcDie.isJoker) {
+              canDrop = idx !== source.index && (!targetDie || !targetDie.isJoker);
+            } else {
+              canDrop =
+                idx !== source.index &&
+                (!targetDie || (!targetDie.locked && !(targetDie.isJoker && targetDie.replacedDie)));
+            }
+          } else {
+            canDrop = targetDie === null;
+          }
           if (canDrop) {
             cellEl.classList.add('drop-target');
             currentDropCell = cellEl;
@@ -666,7 +715,7 @@
     if (summary.isAllClear) names.push('ALL CLEAR +250');
     if (summary.maxJokerBonusCount > 0) names.push(`★MAX +${summary.maxJokerBonusCount * E.MAX_JOKER_BONUS}`);
     historyEntries.unshift({
-      turn: turnNumber,
+      turn: summary.didRoll ? `${turnNumber}` : `${turnNumber} (途中)`,
       points: summary.turnPoints,
       hasPrime: summary.evalResult.clearedIndices.size > 0 || summary.isAllClear,
       summary: names.length > 0 ? names.join(' / ') : '役なし（ロック）',
@@ -747,11 +796,18 @@
       showToast(`+${summary.turnPoints}点`, 1200);
     }
 
-    if (summary.gameOver) {
+    if (summary.needsJokerRescue) {
+      Sound.score();
+      showToast('盤面満杯！ジョーカー(★)を重ねて消去できます', 2800);
+    } else if (summary.gameOver) {
       Sound.gameOver();
       openGameOverDialog();
     } else if (summary.evalResult.clearedIndices.size === 0) {
-      Sound.roll();
+      if (summary.didRoll) {
+        Sound.roll();
+      } else if (summary.turnPoints === 0) {
+        Sound.place();
+      }
     }
   }
 

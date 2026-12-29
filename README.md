@@ -11,7 +11,8 @@ Classic iPhone 4×4 dice puzzle game playable directly in the browser (PC & mobi
 - 4×4 grid with 4 colors (Red, Blue, Green, Yellow) × numbers 1–4
 - All 20 scoring groups (4 rows, 4 cols, 2 diagonals, 9 overlapping 2×2 blocks, 4 corners)
 - All 12 combos including the 4 board-clearing Prime Combos
-- Joker wildcards (`★`) with milestone progress and max-Joker bonus
+- Joker wildcards (`★`) with milestone progress, max-Joker bonus, and overlay placement on existing dice (including locked dice)
+- Partial lock before placing all 4 dice (lock & clear placed dice while keeping remaining dice in the tray)
 - Drag-and-drop, tap-to-place, keyboard shortcuts (`1`–`4`, `J`, `Z`, `Enter`), Web Audio sound effects, and `localStorage` high score
 
 ## Development & Tests
