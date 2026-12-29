@@ -1,4 +1,4 @@
-# Rock'n'Loll (4×4 Dice Puzzle)
+# Roll or Lock (4×4 Dice Puzzle)
 
 Original 4×4 dice puzzle game playable directly in the browser (PC & mobile), with probabilistic 2-step hint and full auto-play AI.
 
