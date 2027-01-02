@@ -19,10 +19,17 @@
     yellow: '黄',
   };
   const DRAG_THRESHOLD_PX = 6;
-  const CLEAR_ANIM_MS = 420;
+  const CLEAR_ANIM_MS = 640;
+  const DIE_FX_COLORS = {
+    red: { main: '#fb7185', accent: '#ef4444', glow: 'rgba(251, 113, 133, 0.9)' },
+    blue: { main: '#60a5fa', accent: '#3b82f6', glow: 'rgba(96, 165, 250, 0.9)' },
+    green: { main: '#4ade80', accent: '#10b981', glow: 'rgba(52, 211, 153, 0.9)' },
+    yellow: { main: '#fef08a', accent: '#facc15', glow: 'rgba(250, 204, 21, 0.95)' },
+    joker: { main: '#fde047', accent: '#c084fc', glow: 'rgba(192, 132, 252, 0.95)' },
+  };
   const AUTO_SPEEDS = {
     normal: { placeDelay: 260, lockPause: 400, clearWait: CLEAR_ANIM_MS, nextTurnDelay: 300, sampleCount: 32 },
-    fast: { placeDelay: 80, lockPause: 120, clearWait: 180, nextTurnDelay: 90, sampleCount: 24 },
+    fast: { placeDelay: 80, lockPause: 120, clearWait: 240, nextTurnDelay: 90, sampleCount: 24 },
     turbo: { placeDelay: 0, lockPause: 20, clearWait: 35, nextTurnDelay: 20, sampleCount: 16 },
   };
 
@@ -34,6 +41,7 @@
   let hoveredGroupCells = null;
   let historyEntries = [];
   let toastTimer = null;
+  let boardBurstTimer = null;
   let dragState = null;
   let activeHint = null;
   let autoRunning = false;
@@ -64,7 +72,9 @@
   const jokerProgressNumbersEl = document.getElementById('joker-progress-numbers');
   const jokerProgressBarEl = document.getElementById('joker-progressbar');
   const jokerProgressFillEl = document.getElementById('joker-progress-fill');
+  const boardFrameEl = document.getElementById('board-frame');
   const boardGridEl = document.getElementById('board-grid');
+  const boardFxLayerEl = document.getElementById('board-fx-layer');
   const toastBannerEl = document.getElementById('toast-banner');
   const hintBannerEl = document.getElementById('hint-banner');
   const hintBannerTextEl = document.getElementById('hint-banner-text');
@@ -1050,6 +1060,215 @@
     if (historyEntries.length > 25) historyEntries.pop();
   }
 
+  function prefersReducedMotion() {
+    return Boolean(
+      window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+  }
+
+  function triggerBoardBurst(cls, durationMs) {
+    if (!boardFrameEl) return;
+    boardFrameEl.classList.remove('is-clear-burst', 'is-clear-mega', 'is-all-clear-burst');
+    void boardFrameEl.offsetWidth;
+    boardFrameEl.classList.add(cls);
+    if (boardBurstTimer) clearTimeout(boardBurstTimer);
+    boardBurstTimer = setTimeout(() => {
+      boardFrameEl.classList.remove('is-clear-burst', 'is-clear-mega', 'is-all-clear-burst');
+    }, durationMs);
+  }
+
+  function spawnParticle(x, y, palette, delayMs, spreadScale = 1) {
+    const p = document.createElement('span');
+    const isSpark = Math.random() < 0.42;
+    p.className = `fx-particle ${isSpark ? 'is-spark' : 'is-shard'}`;
+    if (isSpark) {
+      p.textContent = Math.random() < 0.6 ? '✦' : '★';
+    }
+    const angle = Math.random() * Math.PI * 2;
+    const dist = (38 + Math.random() * 68) * spreadScale;
+    const dx = Math.cos(angle) * dist;
+    const dy = Math.sin(angle) * dist - 10;
+    const rot = (Math.random() < 0.5 ? -1 : 1) * (140 + Math.random() * 260);
+    const dur = Math.round(580 + Math.random() * 260);
+    const size = isSpark
+      ? Math.round(12 + Math.random() * 8)
+      : Math.round(7 + Math.random() * 6);
+    const colorPick = Math.random();
+    const color =
+      colorPick < 0.52 ? palette.main : colorPick < 0.8 ? palette.accent : '#fef08a';
+
+    p.style.setProperty('--px', `${x.toFixed(1)}px`);
+    p.style.setProperty('--py', `${y.toFixed(1)}px`);
+    p.style.setProperty('--dx', `${dx.toFixed(1)}px`);
+    p.style.setProperty('--dy', `${dy.toFixed(1)}px`);
+    p.style.setProperty('--p-rot', `${Math.round(rot)}deg`);
+    p.style.setProperty('--p-dur', `${dur}ms`);
+    p.style.setProperty('--p-delay', `${delayMs}ms`);
+    p.style.setProperty('--p-size', `${size}px`);
+    p.style.setProperty('--p-scale', `${(0.85 + Math.random() * 0.45).toFixed(2)}`);
+    p.style.setProperty('--p-color', color);
+    p.style.setProperty('--p-glow', palette.glow);
+
+    boardFxLayerEl.appendChild(p);
+    setTimeout(() => p.remove(), delayMs + dur + 60);
+  }
+
+  function spawnClearEffects(preEval, cells, mode) {
+    const reduced = prefersReducedMotion();
+    const isTurbo = mode === 'turbo';
+    const isFast = mode === 'fast';
+    const clearedList = Array.from(preEval.clearedIndices).sort((a, b) => a - b);
+    const primeMatches = preEval.matches.filter((m) => m.combo.clears);
+    const isMega =
+      preEval.isAllClear ||
+      primeMatches.length >= 2 ||
+      preEval.clearedIndices.size >= 7 ||
+      preEval.totalPoints >= 300;
+
+    // 1. Staggered die pop & cell glow
+    clearedList.forEach((idx, order) => {
+      const cellEl = cells[idx];
+      if (!cellEl) return;
+      cellEl.classList.add('is-clearing-cell');
+      const dieEl = cellEl.querySelector('.die');
+      if (dieEl) {
+        const delayMs = isTurbo || reduced ? 0 : Math.min(order * 32, 150);
+        dieEl.style.setProperty('--clear-delay', `${delayMs}ms`);
+        dieEl.classList.add('is-clearing');
+      }
+    });
+
+    if (isTurbo || !boardFrameEl || !boardFxLayerEl) return;
+
+    // 2. Board impact pulse & shake
+    if (!reduced) {
+      if (preEval.isAllClear) {
+        triggerBoardBurst('is-all-clear-burst', 880);
+      } else if (isMega) {
+        triggerBoardBurst('is-clear-mega', 700);
+      } else {
+        triggerBoardBurst('is-clear-burst', 580);
+      }
+    }
+
+    const frameRect = boardFrameEl.getBoundingClientRect();
+    const cellCenter = (idx) => {
+      const el = cells[idx];
+      if (!el) return { x: frameRect.width / 2, y: frameRect.height / 2 };
+      const r = el.getBoundingClientRect();
+      return {
+        x: r.left - frameRect.left + r.width / 2,
+        y: r.top - frameRect.top + r.height / 2,
+      };
+    };
+
+    // 3. Per-cell shockwave ring, core flash, and burst particles
+    if (!reduced) {
+      const particlesPerCell = isFast ? 5 : isMega ? 13 : 10;
+      const spreadScale = isMega ? 1.18 : 1.0;
+
+      clearedList.forEach((idx, order) => {
+        const die = state.board[idx];
+        const palette =
+          die && die.isJoker
+            ? DIE_FX_COLORS.joker
+            : DIE_FX_COLORS[(die && die.color) || 'yellow'] || DIE_FX_COLORS.yellow;
+        const { x, y } = cellCenter(idx);
+        const delayMs = isFast ? 0 : Math.min(order * 32, 150);
+
+        const ring = document.createElement('span');
+        ring.className = 'fx-ring';
+        ring.style.left = `${x.toFixed(1)}px`;
+        ring.style.top = `${y.toFixed(1)}px`;
+        ring.style.setProperty('--fx-color', palette.main);
+        ring.style.setProperty('--fx-glow', palette.glow);
+        ring.style.setProperty('--fx-delay', `${delayMs}ms`);
+        boardFxLayerEl.appendChild(ring);
+        setTimeout(() => ring.remove(), delayMs + 600);
+
+        const flash = document.createElement('span');
+        flash.className = 'fx-flash';
+        flash.style.left = `${x.toFixed(1)}px`;
+        flash.style.top = `${y.toFixed(1)}px`;
+        flash.style.setProperty('--fx-glow', palette.glow);
+        flash.style.setProperty('--fx-delay', `${delayMs}ms`);
+        boardFxLayerEl.appendChild(flash);
+        setTimeout(() => flash.remove(), delayMs + 420);
+
+        for (let k = 0; k < particlesPerCell; k++) {
+          spawnParticle(x, y, palette, delayMs + Math.round(Math.random() * 60), spreadScale);
+        }
+      });
+    }
+
+    // 4. Centered combo callouts (persist smoothly past grid re-render)
+    const placedCallouts = [];
+    preEval.matches.forEach(({ group, combo }, mIdx) => {
+      let sumX = 0;
+      let sumY = 0;
+      group.cells.forEach((idx) => {
+        const c = cellCenter(idx);
+        sumX += c.x;
+        sumY += c.y;
+      });
+      const rawX = sumX / group.cells.length;
+      let y = sumY / group.cells.length;
+      const marginX = Math.min(82, frameRect.width * 0.24);
+      const x = Math.max(marginX, Math.min(frameRect.width - marginX, rawX));
+
+      // Avoid overlapping callouts at the same spot
+      for (const prev of placedCallouts) {
+        if (Math.abs(prev.x - x) < 70 && Math.abs(prev.y - y) < 30) {
+          y = prev.y - 32;
+        }
+      }
+      y = Math.max(26, Math.min(frameRect.height - 26, y));
+      placedCallouts.push({ x, y });
+
+      const callout = document.createElement('div');
+      const isBigCombo = combo.clears && combo.points >= 300;
+      callout.className = `fx-callout${combo.clears ? ' is-prime' : ''}${isBigCombo ? ' is-mega' : ''}`;
+      callout.style.left = `${x.toFixed(1)}px`;
+      callout.style.top = `${y.toFixed(1)}px`;
+      callout.style.setProperty('--fx-delay', `${Math.min(mIdx * 70, 210)}ms`);
+
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = combo.shortName;
+      const ptsSpan = document.createElement('span');
+      ptsSpan.className = 'fx-callout-pts';
+      ptsSpan.textContent = `+${combo.points}`;
+      callout.append(nameSpan, ptsSpan);
+
+      boardFxLayerEl.appendChild(callout);
+      setTimeout(() => callout.remove(), 1100 + mIdx * 70);
+    });
+
+    // 5. Grand ALL CLEAR banner + golden fountain
+    if (preEval.isAllClear) {
+      const banner = document.createElement('div');
+      banner.className = 'fx-all-clear-banner';
+      banner.textContent = `★ ALL CLEAR! +${E.ALL_CLEAR_BONUS} ★`;
+      boardFxLayerEl.appendChild(banner);
+      setTimeout(() => banner.remove(), 1320);
+
+      if (!reduced) {
+        const cx = frameRect.width / 2;
+        const cy = frameRect.height / 2;
+        const palettes = [
+          DIE_FX_COLORS.red,
+          DIE_FX_COLORS.blue,
+          DIE_FX_COLORS.green,
+          DIE_FX_COLORS.yellow,
+          DIE_FX_COLORS.joker,
+        ];
+        for (let k = 0; k < 24; k++) {
+          const pal = palettes[k % palettes.length];
+          spawnParticle(cx, cy, pal, 40 + Math.round(Math.random() * 140), 1.55);
+        }
+      }
+    }
+  }
+
   function handleLockAndRoll() {
     Sound.unlock();
     if (isAnimating || !E.canLockAndRoll(state)) return;
@@ -1063,29 +1282,16 @@
       btnLockRoll.disabled = true;
       btnResetTurn.disabled = true;
 
-      // Animate clearing cells + floating score badges
       const cells = boardGridEl.querySelectorAll('.board-cell');
-      preEval.clearedIndices.forEach((idx) => {
-        const dieEl = cells[idx] && cells[idx].querySelector('.die');
-        if (dieEl) dieEl.classList.add('is-clearing');
-      });
+      const fxMode = autoRunning ? autoSpeed : 'normal';
+      spawnClearEffects(preEval, cells, fxMode);
 
-      preEval.matches.forEach(({ group, combo }) => {
-        const anchorIdx = group.cells[0];
-        const cellEl = cells[anchorIdx];
-        if (cellEl) {
-          const badge = document.createElement('span');
-          badge.className = 'float-score';
-          badge.textContent = `+${combo.points}`;
-          cellEl.appendChild(badge);
-        }
-      });
-
+      const primeCount = preEval.matches.filter((m) => m.combo.clears).length;
       if (preEval.isAllClear) {
         Sound.allClear();
         showToast(`ALL CLEAR! +${E.ALL_CLEAR_BONUS}点`, 2400);
       } else if (!(autoRunning && autoSpeed === 'turbo')) {
-        Sound.clearPrime();
+        Sound.clearPrime(primeCount);
       }
 
       const clearMs = autoRunning ? AUTO_SPEEDS[autoSpeed].clearWait : CLEAR_ANIM_MS;
@@ -1171,6 +1377,7 @@
     hoveredGroupCells = null;
     usedAutoInGame = false;
     clearHint();
+    if (boardFxLayerEl) boardFxLayerEl.innerHTML = '';
     selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
     rollInIds = new Set(state.tray.map((d) => d.id));
     Sound.roll();
@@ -1234,8 +1441,66 @@
     restartGame();
   });
 
-  btnResetTurn.addEventListener('click', handleResetTurn);
-  btnLockRoll.addEventListener('click', handleLockAndRoll);
+  function bindResponsiveButton(buttonEl, handler) {
+    let activePointer = null;
+    let lastTouchActivatedAt = 0;
+
+    const cleanup = () => {
+      buttonEl.classList.remove('is-pressed');
+      activePointer = null;
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+    };
+
+    const onPointerUp = (upEvent) => {
+      if (!activePointer || upEvent.pointerId !== activePointer.id) return;
+      const startX = activePointer.x;
+      const startY = activePointer.y;
+      cleanup();
+      if (buttonEl.disabled) return;
+
+      const rect = buttonEl.getBoundingClientRect();
+      const slop = 16;
+      const inside =
+        upEvent.clientX >= rect.left - slop &&
+        upEvent.clientX <= rect.right + slop &&
+        upEvent.clientY >= rect.top - slop &&
+        upEvent.clientY <= rect.bottom + slop;
+      const dist = Math.hypot(upEvent.clientX - startX, upEvent.clientY - startY);
+
+      if (inside && dist < 48) {
+        upEvent.preventDefault();
+        lastTouchActivatedAt = performance.now();
+        handler();
+      }
+    };
+
+    const onPointerCancel = (cancelEvent) => {
+      if (!activePointer || cancelEvent.pointerId !== activePointer.id) return;
+      cleanup();
+    };
+
+    buttonEl.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+      if (!e.isPrimary || buttonEl.disabled) return;
+      Sound.unlock();
+      e.preventDefault();
+      if (activePointer) cleanup();
+      activePointer = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      buttonEl.classList.add('is-pressed');
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerCancel);
+    });
+
+    buttonEl.addEventListener('click', () => {
+      if (performance.now() - lastTouchActivatedAt < 650) return;
+      if (buttonEl.disabled) return;
+      handler();
+    });
+  }
+
+  bindResponsiveButton(btnResetTurn, handleResetTurn);
+  bindResponsiveButton(btnLockRoll, handleLockAndRoll);
 
   gameoverDialog.addEventListener('close', () => {
     const val = gameoverDialog.returnValue;

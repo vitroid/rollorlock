@@ -126,10 +126,17 @@
       playTone(783.99, 0.12, 0.24, 'sine', 0.1);
     },
 
-    clearPrime() {
+    clearPrime(comboCount = 1) {
       const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+      if (comboCount >= 2) {
+        notes.push(1567.98);
+      }
+      playNoiseClick(0, 0.06, 0.09, 2600);
+      playTone(220, 0, 0.12, 'triangle', 0.12, 440);
       notes.forEach((f, idx) => {
-        playTone(f, idx * 0.055, 0.34, 'triangle', 0.11);
+        const t = idx * 0.05;
+        playTone(f, t, 0.36, 'triangle', 0.11);
+        playTone(f * 2, t + 0.015, 0.22, 'sine', 0.045);
       });
     },
 
@@ -141,9 +148,13 @@
     },
 
     allClear() {
-      const notes = [523.25, 659.25, 783.99, 1046.5, 1174.66, 1567.98];
+      const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98, 2093.0];
+      playNoiseClick(0, 0.08, 0.1, 3000);
+      playTone(261.63, 0, 0.18, 'triangle', 0.13, 523.25);
       notes.forEach((f, idx) => {
-        playTone(f, idx * 0.065, 0.45, 'triangle', 0.12);
+        const t = idx * 0.058;
+        playTone(f, t, 0.48, 'triangle', 0.12);
+        playTone(f * 2, t + 0.02, 0.28, 'sine', 0.05);
       });
     },
 
