@@ -514,3 +514,233 @@ test('full board with Joker triggers rescue mode instead of immediate game over'
   assert.equal(r2.evalResult.clearedIndices.size, 8);
   assert.equal(s.tray.length, 4);
 });
+
+test('Deluxe start state preserves Jokers, spawns 4 coins, and Classic remains default', () => {
+  const classic = E.createGameState(makeRng([0.1, 0.3, 0.5, 0.7]));
+  assert.equal(classic.mode, E.MODES.CLASSIC);
+  assert.equal(classic.jokers, 0);
+  assert.equal(classic.coins, 0);
+  assert.equal(E.countRemainingCoins(classic.coinCells), 0);
+  assert.equal(E.canUseDeluxeItem(classic, 'bomb'), false);
+
+  const dx = E.createGameState(makeRng([0.1, 0.3, 0.5, 0.7]), { mode: E.MODES.DELUXE });
+  assert.equal(dx.mode, E.MODES.DELUXE);
+  assert.equal(dx.jokers, E.DELUXE_START_JOKERS);
+  assert.equal(dx.coins, E.DELUXE_START_COINS);
+  assert.equal(dx.level, 1);
+  assert.equal(E.getLevelMultiplier(dx), 1);
+  assert.equal(E.countRemainingCoins(dx.coinCells), 4);
+  assert.equal(dx.tray.length, 4);
+  // No dice on board yet, so bomb & unlock are not usable yet
+  assert.equal(E.canUseDeluxeItem(dx, 'bomb'), false);
+  assert.equal(E.canUseDeluxeItem(dx, 'unlock_one'), false);
+});
+
+test('Deluxe coin collection on clearing combos only, Level Up board wipe, bonus coin, and multiplier scaling', () => {
+  const dx = E.createGameState(makeRng([0.2]), { mode: E.MODES.DELUXE });
+  dx.coinCells = new Array(16).fill(false);
+  dx.coinCells[0] = true;
+  dx.coinCells[1] = true;
+  dx.coinCells[5] = true; // 3 coins total
+
+  // Non-clearing combo (flush on row 0) should NOT collect coins at cells 0 & 1
+  dx.board[0] = d('red', 1, true);
+  dx.board[1] = d('red', 1, true);
+  dx.board[2] = d('red', 2, true);
+  dx.tray = [{ id: 10, color: 'red', value: 3, isJoker: false }];
+  assert.equal(E.placeTrayDie(dx, 0, 3).ok, true);
+  const nonClear = E.lockAndRoll(dx, makeRng([0.2]));
+  assert.equal(nonClear.ok, true);
+  assert.equal(nonClear.coinsCollected, 0);
+  assert.equal(dx.coins, E.DELUXE_START_COINS);
+  assert.equal(E.countRemainingCoins(dx.coinCells), 3);
+
+  // Now set up clearing combo on row 0 covering coins 0 & 1, leaving coin 5 and a stray locked die at cell 15
+  dx.board = new Array(16).fill(null);
+  dx.board[0] = d('blue', 1, true);
+  dx.board[1] = d('blue', 2, true);
+  dx.board[2] = d('blue', 3, true);
+  dx.board[15] = d('yellow', 4, true);
+  dx.tray = [{ id: 11, color: 'blue', value: 4, isJoker: false }];
+  assert.equal(E.placeTrayDie(dx, 0, 3).ok, true);
+  const r1 = E.lockAndRoll(dx, makeRng([0.2]));
+  assert.equal(r1.ok, true);
+  assert.equal(r1.coinsCollected, 2);
+  assert.deepEqual(r1.collectedCoinIndices, [0, 1]);
+  assert.equal(r1.leveledUp, false);
+  assert.equal(dx.coins, E.DELUXE_START_COINS + 2);
+  assert.equal(E.countRemainingCoins(dx.coinCells), 1);
+  assert.ok(dx.board[15] !== null);
+
+  // Collect the final coin at cell 5 -> triggers Level Up to LV.2, wipes cell 15, awards +1 bonus coin, spawns 5 coins
+  dx.board[4] = d('green', 2, true);
+  dx.board[5] = d('green', 2, true);
+  dx.board[6] = d('green', 2, true);
+  dx.tray = [{ id: 12, color: 'green', value: 2, isJoker: false }];
+  assert.equal(E.placeTrayDie(dx, 0, 7).ok, true);
+  const r2 = E.lockAndRoll(dx, makeRng([0.1, 0.3, 0.5, 0.7, 0.9]));
+  assert.equal(r2.ok, true);
+  assert.equal(r2.coinsCollected, 1);
+  assert.equal(r2.leveledUp, true);
+  assert.equal(r2.newLevel, 2);
+  assert.equal(r2.levelBonusCoins, E.DELUXE_LEVEL_BONUS_COINS);
+  assert.deepEqual(r2.levelUpWipedIndices, [15]);
+  assert.equal(dx.board[15], null);
+  assert.equal(dx.level, 2);
+  assert.equal(E.getLevelMultiplier(dx), 1.25);
+  assert.equal(dx.coins, E.DELUXE_START_COINS + 2 + 1 + E.DELUXE_LEVEL_BONUS_COINS);
+  assert.equal(E.countRemainingCoins(dx.coinCells), 5); // getDeluxeCoinCountForLevel(2) === 5
+
+  // Verify 1.25x multiplier applies to combo points AND ALL CLEAR bonus on LV.2
+  dx.board = new Array(16).fill(null);
+  dx.board[0] = d('red', 1, true);
+  dx.board[1] = d('blue', 1, true);
+  dx.board[2] = d('green', 1, true);
+  dx.tray = [{ id: 13, color: 'yellow', value: 1, isJoker: false }];
+  assert.equal(E.placeTrayDie(dx, 0, 3).ok, true);
+  const r3 = E.lockAndRoll(dx, makeRng([0.2]));
+  assert.equal(r3.ok, true);
+  assert.equal(r3.multiplier, 1.25);
+  assert.equal(r3.baseTurnPoints, Math.round(200 * 1.25)); // 250
+  assert.equal(r3.allClearBonus, Math.round(250 * 1.25)); // 313
+  // Also crosses 1500 milestone at MAX_JOKERS (1 start + 2 earned), awarding +200 MAX_JOKER_BONUS
+  assert.equal(r3.maxJokerBonusCount, 1);
+  assert.equal(r3.turnPoints, 250 + 313 + E.MAX_JOKER_BONUS);
+});
+
+test('Deluxe Bomb and Cross Bomb blast dice, do not collect coins, and auto-roll on full-board rescue', () => {
+  const dx = E.createGameState(makeRng([0.2]), { mode: E.MODES.DELUXE });
+  dx.coins = 10;
+  dx.coinCells = new Array(16).fill(false);
+  dx.coinCells[5] = true;
+
+  dx.board[1] = d('red', 1, true);
+  dx.board[4] = d('blue', 2, true);
+  dx.board[5] = d('green', 3, true);
+  dx.board[6] = d('yellow', 4, true);
+  dx.board[9] = d('red', 4, true);
+  dx.board[10] = d('blue', 1, true);
+
+  // Single bomb on cell 10
+  const b1 = E.useDeluxeItem(dx, 'bomb', 10, makeRng([0.3]));
+  assert.equal(b1.ok, true);
+  assert.equal(b1.blasted.length, 1);
+  assert.equal(dx.board[10], null);
+  assert.equal(dx.coins, 8);
+  assert.equal(b1.didRoll, false);
+
+  // Cross bomb on center cell 5 blasts 1, 4, 5, 6, 9 (5 dice) and does NOT collect coin at cell 5
+  const b2 = E.useDeluxeItem(dx, 'cross_bomb', 5, makeRng([0.3]));
+  assert.equal(b2.ok, true);
+  assert.equal(b2.blasted.length, 5);
+  assert.equal(dx.board[1], null);
+  assert.equal(dx.board[4], null);
+  assert.equal(dx.board[5], null);
+  assert.equal(dx.board[6], null);
+  assert.equal(dx.board[9], null);
+  assert.equal(dx.coinCells[5], true); // Coin still sits on cell 5
+  assert.equal(dx.coins, 3);
+
+  // Full board rescue via Bomb when tray is empty -> auto-rolls 1 die and advances turn
+  const full = [
+    d('red', 1, true), d('blue', 2, true), d('red', 3, true), d('green', 1, true),
+    d('green', 4, true), d('yellow', 1, true), d('blue', 4, true), d('yellow', 3, true),
+    d('red', 2, true), d('green', 3, true), d('yellow', 2, true), d('red', 4, true),
+    d('blue', 1, true), d('yellow', 4, true), d('green', 2, true),
+  ];
+  dx.board = full.concat([null]);
+  dx.jokers = 0;
+  dx.coins = 2;
+  dx.tray = [{ id: 801, color: 'blue', value: 3, isJoker: false }];
+  assert.equal(E.placeTrayDie(dx, 0, 15).ok, true);
+  const fullRes = E.lockAndRoll(dx, makeRng([0.5]));
+  assert.equal(fullRes.ok, true);
+  assert.equal(fullRes.gameOver, false);
+  assert.equal(fullRes.needsJokerRescue, false);
+  assert.equal(fullRes.needsItemRescue, true);
+
+  const prevTurn = dx.turn;
+  const rescue = E.useDeluxeItem(dx, 'bomb', 15, makeRng([0.4]));
+  assert.equal(rescue.ok, true);
+  assert.equal(rescue.didRoll, true);
+  assert.equal(rescue.rolledDice.length, 1);
+  assert.equal(dx.tray.length, 1);
+  assert.equal(dx.turn, prevTurn + 1);
+  assert.equal(dx.coins, 0);
+
+  // With 0 jokers and 0 coins, filling the last cell triggers Game Over
+  dx.tray = [{ id: 802, color: 'blue', value: 3, isJoker: false }];
+  assert.equal(E.placeTrayDie(dx, 0, 15).ok, true);
+  const goRes = E.lockAndRoll(dx, makeRng([0.5]));
+  assert.equal(goRes.ok, true);
+  assert.equal(goRes.gameOver, true);
+  assert.equal(dx.gameOver, true);
+});
+
+test('Deluxe Unlock and Cross Unlock allow moving/swapping locked dice without overflowing tray', () => {
+  const dx = E.createGameState(makeRng([0.2]), { mode: E.MODES.DELUXE });
+  dx.coins = 10;
+  dx.jokers = 1;
+  dx.board[0] = { id: 401, color: 'red', value: 1, isJoker: false, locked: true };
+  dx.board[1] = { id: 402, color: 'blue', value: 2, isJoker: false, locked: true };
+  dx.board[4] = { id: 403, color: 'green', value: 3, isJoker: false, locked: true };
+  dx.tray = [{ id: 404, color: 'yellow', value: 4, isJoker: false }];
+
+  // Unlock single cell 0
+  const u1 = E.useDeluxeItem(dx, 'unlock_one', 0);
+  assert.equal(u1.ok, true);
+  assert.deepEqual(u1.unlockedIndices, [0]);
+  assert.equal(dx.board[0].locked, false);
+  assert.equal(dx.board[0].unlockedByItem, true);
+  assert.equal(dx.coins, 8);
+
+  // returnUnlockedDie must reject unlockedByItem so tray never overflows
+  assert.equal(E.returnUnlockedDie(dx, 0).ok, false);
+  assert.equal(dx.tray.length, 1);
+
+  // Place tray die on cell 2, then resetTurnPlacements should only return cell 2, keeping cell 0 unlocked on board
+  assert.equal(E.placeTrayDie(dx, 0, 2).ok, true);
+  assert.equal(E.countReturnableDice(dx.board), 1);
+  assert.equal(E.resetTurnPlacements(dx).returnedCount, 1);
+  assert.equal(dx.tray.length, 1);
+  assert.equal(dx.board[0].id, 401);
+  assert.equal(dx.board[0].unlockedByItem, true);
+
+  // Move unlocked die from cell 0 to empty cell 3
+  assert.equal(E.moveUnlockedDie(dx, 0, 3).ok, true);
+  assert.equal(dx.board[0], null);
+  assert.equal(dx.board[3].id, 401);
+
+  // Cross unlock around cell 0 unlocks locked neighbors 1 and 4
+  const u2 = E.useDeluxeItem(dx, 'unlock_cross', 0);
+  assert.equal(u2.ok, true);
+  assert.deepEqual(u2.unlockedIndices.sort((a, b) => a - b), [1, 4]);
+  assert.equal(dx.coins, 4);
+
+  // Swap unlocked cell 1 with unlocked cell 4
+  const sw = E.moveUnlockedDie(dx, 1, 4);
+  assert.equal(sw.ok, true);
+  assert.equal(sw.swapped, true);
+  assert.equal(dx.board[1].id, 403);
+  assert.equal(dx.board[4].id, 402);
+
+  // Overlaying Joker onto unlockedByItem die preserves it in replacedDie and restores on undo
+  assert.equal(E.placeJoker(dx, 1).ok, true);
+  assert.equal(dx.board[1].isJoker, true);
+  assert.equal(dx.board[1].replacedDie.id, 403);
+  assert.equal(E.returnUnlockedDie(dx, 1).ok, true);
+  assert.equal(dx.board[1].id, 403);
+  assert.equal(dx.board[1].unlockedByItem, true);
+  assert.equal(dx.jokers, 1);
+
+  // Locking relocks all unlockedByItem dice and clears unlockedByItem flag
+  const locked = E.lockAndRoll(dx, makeRng([0.5]));
+  assert.equal(locked.ok, true);
+  assert.equal(dx.board[1].locked, true);
+  assert.equal(dx.board[1].unlockedByItem, false);
+  assert.equal(dx.board[3].locked, true);
+  assert.equal(dx.board[3].unlockedByItem, false);
+  assert.equal(dx.board[4].locked, true);
+  assert.equal(dx.board[4].unlockedByItem, false);
+});
+

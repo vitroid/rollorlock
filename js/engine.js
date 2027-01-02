@@ -17,6 +17,108 @@
   const ALL_CLEAR_BONUS = 250;
   const JOKER_BASE_MILESTONES = [250, 750, 1500, 2500, 4000, 6000];
   const JOKER_LATE_STEP = 2500;
+  const MODES = Object.freeze({
+    CLASSIC: 'classic',
+    DELUXE: 'deluxe',
+  });
+  const DELUXE_START_JOKERS = 1;
+  const DELUXE_START_COINS = 2;
+  const DELUXE_LEVEL_BONUS_COINS = 1;
+  const DELUXE_ITEMS = Object.freeze([
+    {
+      id: 'bomb',
+      name: 'ボム',
+      shortName: 'ボム',
+      icon: '💣',
+      cost: 2,
+      kind: 'bomb',
+      description: '盤面のダイス1個を爆破して消去します',
+    },
+    {
+      id: 'cross_bomb',
+      name: '十字ボム',
+      shortName: '十字爆',
+      icon: '💥',
+      cost: 5,
+      kind: 'bomb',
+      description: '指定マスと上下左右（最大5マス）のダイスを爆破します',
+    },
+    {
+      id: 'unlock_one',
+      name: 'ロック解除',
+      shortName: '解除',
+      icon: '🔓',
+      cost: 2,
+      kind: 'unlock',
+      description: 'ロック済みダイス1個を解除し、移動・入替可能にします',
+    },
+    {
+      id: 'unlock_cross',
+      name: '十字解除',
+      shortName: '十字解除',
+      icon: '✨',
+      cost: 4,
+      kind: 'unlock',
+      description: '指定マスと上下左右（最大5マス）のロックを一気に解除します',
+    },
+  ]);
+  const DELUXE_ITEM_BY_ID = Object.freeze(
+    DELUXE_ITEMS.reduce((acc, item) => {
+      acc[item.id] = item;
+      return acc;
+    }, {})
+  );
+
+  function getCrossCells(cellIndex) {
+    if (cellIndex < 0 || cellIndex >= BOARD_CELLS) return [];
+    const r = Math.floor(cellIndex / GRID_SIZE);
+    const c = cellIndex % GRID_SIZE;
+    const out = [cellIndex];
+    if (r > 0) out.push((r - 1) * GRID_SIZE + c);
+    if (r < GRID_SIZE - 1) out.push((r + 1) * GRID_SIZE + c);
+    if (c > 0) out.push(r * GRID_SIZE + (c - 1));
+    if (c < GRID_SIZE - 1) out.push(r * GRID_SIZE + (c + 1));
+    return out;
+  }
+
+  function getItemTargetCells(itemId, cellIndex) {
+    if (cellIndex < 0 || cellIndex >= BOARD_CELLS) return [];
+    if (itemId === 'cross_bomb' || itemId === 'unlock_cross') {
+      return getCrossCells(cellIndex);
+    }
+    return [cellIndex];
+  }
+
+  function getDeluxeCoinCountForLevel(level) {
+    return Math.min(8, 3 + Math.max(1, level));
+  }
+
+  function getLevelMultiplier(state) {
+    if (!state || state.mode !== MODES.DELUXE) return 1;
+    return 1 + 0.25 * Math.max(0, (state.level || 1) - 1);
+  }
+
+  function countRemainingCoins(coinCells) {
+    if (!Array.isArray(coinCells)) return 0;
+    let count = 0;
+    for (let i = 0; i < coinCells.length; i++) {
+      if (coinCells[i]) count++;
+    }
+    return count;
+  }
+
+  function spawnCoinsForLevel(level, rng = Math.random) {
+    const coinCells = new Array(BOARD_CELLS).fill(false);
+    const count = getDeluxeCoinCountForLevel(level);
+    const pool = [];
+    for (let i = 0; i < BOARD_CELLS; i++) pool.push(i);
+    for (let i = 0; i < count && pool.length > 0; i++) {
+      const pick = Math.floor(rng() * pool.length) % pool.length;
+      const [cellIdx] = pool.splice(pick, 1);
+      coinCells[cellIdx] = true;
+    }
+    return coinCells;
+  }
 
   function getJokerMilestone(index) {
     if (index < JOKER_BASE_MILESTONES.length) {
@@ -360,6 +462,26 @@
     return count;
   }
 
+  function countReturnableDice(board) {
+    let count = 0;
+    for (let i = 0; i < BOARD_CELLS; i++) {
+      if (board[i] !== null && !board[i].locked && !board[i].unlockedByItem) count++;
+    }
+    return count;
+  }
+
+  function countLockedDice(board) {
+    let count = 0;
+    for (let i = 0; i < BOARD_CELLS; i++) {
+      if (board[i] !== null && board[i].locked) count++;
+    }
+    return count;
+  }
+
+  function countOccupiedCells(board) {
+    return BOARD_CELLS - countEmptyCells(board);
+  }
+
   function hasNonJokerOnBoard(board) {
     for (let i = 0; i < BOARD_CELLS; i++) {
       if (board[i] !== null && !board[i].isJoker) return true;
@@ -367,18 +489,39 @@
     return false;
   }
 
-  function createGameState(rng = Math.random) {
+  function createGameState(rngOrOptions = Math.random, maybeOptions = null) {
+    let rng = Math.random;
+    let options = {};
+    if (typeof rngOrOptions === 'function') {
+      rng = rngOrOptions;
+      if (maybeOptions && typeof maybeOptions === 'object') {
+        options = maybeOptions;
+      }
+    } else if (rngOrOptions && typeof rngOrOptions === 'object') {
+      options = rngOrOptions;
+      if (typeof options.rng === 'function') rng = options.rng;
+    }
+
+    const mode = options.mode === MODES.DELUXE ? MODES.DELUXE : MODES.CLASSIC;
+    const isDeluxe = mode === MODES.DELUXE;
+
     const state = {
+      mode,
       board: new Array(BOARD_CELLS).fill(null),
       tray: [],
       score: 0,
       turn: 1,
-      jokers: 0,
+      jokers: isDeluxe ? DELUXE_START_JOKERS : 0,
       jokerMilestoneIndex: 0,
       totalCleared: 0,
       bestTurnScore: 0,
       gameOver: false,
       nextDieId: 1,
+      level: 1,
+      coins: isDeluxe ? DELUXE_START_COINS : 0,
+      coinCells: isDeluxe ? spawnCoinsForLevel(1, rng) : new Array(BOARD_CELLS).fill(false),
+      totalCoinsCollected: 0,
+      itemsUsed: 0,
     };
     for (let i = 0; i < ROLL_SIZE; i++) {
       state.tray.push(rollOneDie(state, rng));
@@ -399,6 +542,7 @@
       value: die.value,
       isJoker: false,
       locked: false,
+      unlockedByItem: false,
     };
     return { ok: true, die: state.board[cellIndex] };
   }
@@ -414,16 +558,16 @@
     state.jokers--;
     let replacedDie = null;
     let overwrittenLocked = false;
-    if (existing && !existing.locked) {
+    if (existing && !existing.locked && !existing.unlockedByItem) {
       state.tray.push({
         id: existing.id,
         color: existing.color,
         value: existing.value,
         isJoker: false,
       });
-    } else if (existing && existing.locked) {
+    } else if (existing) {
       replacedDie = existing;
-      overwrittenLocked = true;
+      overwrittenLocked = Boolean(existing.locked);
     }
 
     const joker = {
@@ -432,6 +576,7 @@
       value: null,
       isJoker: true,
       locked: false,
+      unlockedByItem: false,
       replacedDie,
     };
     state.board[cellIndex] = joker;
@@ -461,21 +606,21 @@
         return { ok: true, swapped: false };
       }
 
-      if (dst.locked) {
+      if (dst.locked || dst.unlockedByItem) {
         state.board[fromCell] = restore;
         src.replacedDie = dst;
         state.board[toCell] = src;
-        return { ok: true, swapped: false, overwrittenLocked: true };
+        return { ok: true, swapped: false, overwrittenLocked: Boolean(dst.locked) };
       }
 
-      // dst is unlocked normal die
+      // dst is unlocked normal die from tray
       if (!restore) {
         state.board[toCell] = src;
         state.board[fromCell] = dst;
         return { ok: true, swapped: true };
       }
 
-      // restore original locked die at fromCell, return unlocked dst to tray
+      // restore original die at fromCell, return unlocked tray dst to tray
       state.board[fromCell] = restore;
       state.tray.push({
         id: dst.id,
@@ -488,7 +633,7 @@
       return { ok: true, swapped: false, returnedDisplaced: true };
     }
 
-    // src is an unlocked normal die
+    // src is an unlocked normal die (tray-placed or unlockedByItem)
     if (dst && dst.locked) return { ok: false, reason: 'target_locked' };
     if (dst && dst.isJoker && dst.replacedDie) return { ok: false, reason: 'target_locked' };
 
@@ -503,6 +648,7 @@
 
     const die = state.board[cellIndex];
     if (!die || die.locked) return { ok: false, reason: 'not_returnable' };
+    if (die.unlockedByItem) return { ok: false, reason: 'unlocked_by_item' };
 
     if (die.isJoker) {
       state.board[cellIndex] = die.replacedDie || null;
@@ -524,12 +670,104 @@
     let returnedCount = 0;
     for (let i = 0; i < BOARD_CELLS; i++) {
       const cell = state.board[i];
-      if (cell && !cell.locked) {
+      if (cell && !cell.locked && !cell.unlockedByItem) {
         returnUnlockedDie(state, i);
         returnedCount++;
       }
     }
     return { ok: true, returnedCount };
+  }
+
+  function canUseDeluxeItem(state, itemId) {
+    if (!state || state.mode !== MODES.DELUXE || state.gameOver) return false;
+    const item = DELUXE_ITEM_BY_ID[itemId];
+    if (!item) return false;
+    if ((state.coins || 0) < item.cost) return false;
+    if (item.kind === 'bomb') {
+      return countOccupiedCells(state.board) > 0;
+    }
+    if (item.kind === 'unlock') {
+      return countLockedDice(state.board) > 0;
+    }
+    return false;
+  }
+
+  function useDeluxeItem(state, itemId, cellIndex, rng = Math.random) {
+    if (!state || state.mode !== MODES.DELUXE) {
+      return { ok: false, reason: 'not_deluxe' };
+    }
+    if (state.gameOver) return { ok: false, reason: 'game_over' };
+    const item = DELUXE_ITEM_BY_ID[itemId];
+    if (!item) return { ok: false, reason: 'invalid_item' };
+    if (cellIndex < 0 || cellIndex >= BOARD_CELLS) return { ok: false, reason: 'invalid_cell' };
+    if ((state.coins || 0) < item.cost) return { ok: false, reason: 'insufficient_coins' };
+
+    const affected = getItemTargetCells(itemId, cellIndex);
+
+    if (item.kind === 'bomb') {
+      const targets = affected.filter((idx) => state.board[idx] !== null);
+      if (targets.length === 0) return { ok: false, reason: 'no_target' };
+
+      state.coins -= item.cost;
+      state.itemsUsed = (state.itemsUsed || 0) + 1;
+
+      const blasted = [];
+      for (let i = 0; i < targets.length; i++) {
+        const idx = targets[i];
+        blasted.push({ cellIndex: idx, die: state.board[idx] });
+        state.board[idx] = null;
+        state.totalCleared++;
+      }
+
+      // If bomb rescued a full board with an empty tray and no unlocked dice, roll next hand
+      const rolledDice = [];
+      let didRoll = false;
+      const emptyCount = countEmptyCells(state.board);
+      if (state.tray.length === 0 && countUnlockedDice(state.board) === 0 && emptyCount > 0) {
+        const nextRollCount = Math.min(ROLL_SIZE, emptyCount);
+        for (let i = 0; i < nextRollCount; i++) {
+          const die = rollOneDie(state, rng);
+          state.tray.push(die);
+          rolledDice.push(die);
+        }
+        didRoll = true;
+        state.turn++;
+      }
+
+      return {
+        ok: true,
+        itemId,
+        kind: 'bomb',
+        cost: item.cost,
+        blasted,
+        rolledDice,
+        didRoll,
+      };
+    }
+
+    if (item.kind === 'unlock') {
+      const targets = affected.filter((idx) => state.board[idx] !== null && state.board[idx].locked);
+      if (targets.length === 0) return { ok: false, reason: 'no_locked_target' };
+
+      state.coins -= item.cost;
+      state.itemsUsed = (state.itemsUsed || 0) + 1;
+
+      for (let i = 0; i < targets.length; i++) {
+        const idx = targets[i];
+        state.board[idx].locked = false;
+        state.board[idx].unlockedByItem = true;
+      }
+
+      return {
+        ok: true,
+        itemId,
+        kind: 'unlock',
+        cost: item.cost,
+        unlockedIndices: targets,
+      };
+    }
+
+    return { ok: false, reason: 'invalid_item' };
   }
 
   function canLockAndRoll(state) {
@@ -543,22 +781,36 @@
     }
 
     const evalResult = evaluateBoard(state.board);
+    const isDeluxe = state.mode === MODES.DELUXE;
+    const multiplier = getLevelMultiplier(state);
 
     for (let i = 0; i < BOARD_CELLS; i++) {
       if (state.board[i] !== null) {
         state.board[i].locked = true;
+        state.board[i].unlockedByItem = false;
         if ('replacedDie' in state.board[i]) {
           state.board[i].replacedDie = null;
         }
       }
     }
 
+    const collectedCoinIndices = [];
     evalResult.clearedIndices.forEach((idx) => {
       state.board[idx] = null;
+      if (isDeluxe && state.coinCells && state.coinCells[idx]) {
+        state.coinCells[idx] = false;
+        collectedCoinIndices.push(idx);
+      }
     });
 
-    const baseTurnPoints = evalResult.totalPoints;
-    const allClearBonus = evalResult.isAllClear ? ALL_CLEAR_BONUS : 0;
+    const coinsCollected = collectedCoinIndices.length;
+    if (isDeluxe && coinsCollected > 0) {
+      state.coins = (state.coins || 0) + coinsCollected;
+      state.totalCoinsCollected = (state.totalCoinsCollected || 0) + coinsCollected;
+    }
+
+    const baseTurnPoints = Math.round(evalResult.totalPoints * multiplier);
+    const allClearBonus = evalResult.isAllClear ? Math.round(ALL_CLEAR_BONUS * multiplier) : 0;
     let turnPoints = baseTurnPoints + allClearBonus;
     state.score += turnPoints;
 
@@ -577,6 +829,26 @@
     }
 
     state.totalCleared += evalResult.clearedIndices.size;
+
+    // Deluxe Level Up: collecting the last coin wipes the remaining board and increases multiplier
+    let leveledUp = false;
+    let levelBonusCoins = 0;
+    const levelUpWipedIndices = [];
+    if (isDeluxe && coinsCollected > 0 && countRemainingCoins(state.coinCells) === 0) {
+      leveledUp = true;
+      state.level = (state.level || 1) + 1;
+      levelBonusCoins = DELUXE_LEVEL_BONUS_COINS;
+      state.coins = (state.coins || 0) + levelBonusCoins;
+      for (let i = 0; i < BOARD_CELLS; i++) {
+        if (state.board[i] !== null) {
+          state.board[i] = null;
+          levelUpWipedIndices.push(i);
+          state.totalCleared++;
+        }
+      }
+      state.coinCells = spawnCoinsForLevel(state.level, rng);
+    }
+
     if (turnPoints > state.bestTurnScore) {
       state.bestTurnScore = turnPoints;
     }
@@ -585,10 +857,18 @@
     const rolledDice = [];
     let didRoll = false;
     let needsJokerRescue = false;
+    let needsItemRescue = false;
 
     if (emptyCount === 0) {
-      if (state.jokers > 0 && hasNonJokerOnBoard(state.board)) {
-        needsJokerRescue = true;
+      const canJoker = state.jokers > 0 && hasNonJokerOnBoard(state.board);
+      const canItem =
+        isDeluxe &&
+        (canUseDeluxeItem(state, 'bomb') ||
+          canUseDeluxeItem(state, 'cross_bomb') ||
+          canUseDeluxeItem(state, 'unlock_cross'));
+      if (canJoker || canItem) {
+        needsJokerRescue = canJoker;
+        needsItemRescue = canItem;
       } else {
         state.gameOver = true;
         state.tray = [];
@@ -607,15 +887,23 @@
     return {
       ok: true,
       evalResult,
+      multiplier,
       baseTurnPoints,
       allClearBonus,
       turnPoints,
       jokersEarned,
       maxJokerBonusCount,
+      coinsCollected,
+      collectedCoinIndices,
+      leveledUp,
+      newLevel: state.level,
+      levelBonusCoins,
+      levelUpWipedIndices,
       isAllClear: evalResult.isAllClear,
       rolledDice,
       didRoll,
       needsJokerRescue,
+      needsItemRescue,
       gameOver: state.gameOver,
     };
   }
@@ -637,13 +925,28 @@
     MAX_JOKERS,
     MAX_JOKER_BONUS,
     ALL_CLEAR_BONUS,
+    MODES,
+    DELUXE_START_JOKERS,
+    DELUXE_START_COINS,
+    DELUXE_LEVEL_BONUS_COINS,
+    DELUXE_ITEMS,
+    DELUXE_ITEM_BY_ID,
     SCORING_GROUPS,
     COMBO_DEFS,
     COMBO_BY_ID,
+    getCrossCells,
+    getItemTargetCells,
+    getDeluxeCoinCountForLevel,
+    getLevelMultiplier,
+    countRemainingCoins,
+    spawnCoinsForLevel,
     getJokerMilestone,
     getJokerProgress,
     countEmptyCells,
     countUnlockedDice,
+    countReturnableDice,
+    countLockedDice,
+    countOccupiedCells,
     hasNonJokerOnBoard,
     evaluateGroup,
     evaluateBoard,
@@ -653,6 +956,8 @@
     moveUnlockedDie,
     returnUnlockedDie,
     resetTurnPlacements,
+    canUseDeluxeItem,
+    useDeluxeItem,
     canLockAndRoll,
     lockAndRoll,
   };

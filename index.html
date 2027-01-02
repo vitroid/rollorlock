@@ -18,8 +18,14 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <h1 class="brand-title">ROLL OR LOCK</h1>
-        <span class="brand-sub">4×4 DICE PUZZLE</span>
+        <div class="brand-row">
+          <h1 class="brand-title">ROLL OR LOCK</h1>
+          <div class="mode-switch" role="group" aria-label="ゲームモード切替">
+            <button type="button" class="mode-btn is-active" data-mode="classic" aria-pressed="true">Classic</button>
+            <button type="button" class="mode-btn" data-mode="deluxe" aria-pressed="false">✦ Deluxe</button>
+          </div>
+        </div>
+        <span class="brand-sub" id="brand-sub">4×4 DICE PUZZLE</span>
       </div>
 
       <div class="stats-row" aria-live="polite">
@@ -28,7 +34,7 @@
           <span class="stat-value" id="score-value">0</span>
         </div>
         <div class="stat-pill">
-          <span class="stat-label">BEST</span>
+          <span class="stat-label" id="best-label">BEST</span>
           <span class="stat-value" id="best-value">0</span>
         </div>
         <div class="stat-pill stat-turn">
@@ -78,6 +84,22 @@
               <div class="progress-fill" id="joker-progress-fill"></div>
             </div>
           </div>
+        </div>
+
+        <!-- Deluxe Mode HUD & Item Bar -->
+        <div class="deluxe-bar" id="deluxe-bar" hidden aria-label="Deluxeモード アイテムとレベル">
+          <div class="deluxe-status">
+            <div class="deluxe-badges">
+              <span class="deluxe-lv-badge" id="deluxe-level-badge">LV.1</span>
+              <span class="deluxe-mult-badge" id="deluxe-mult-badge">×1.0</span>
+              <span class="deluxe-board-coins" id="deluxe-board-coins">盤面コイン残 4</span>
+            </div>
+            <div class="deluxe-wallet" aria-live="polite">
+              <span class="coin-pip" aria-hidden="true">●</span>
+              <strong id="deluxe-coins-value">2</strong>
+            </div>
+          </div>
+          <div class="deluxe-items" id="deluxe-items" role="group" aria-label="Deluxeアイテム"></div>
         </div>
 
         <!-- 4x4 Board -->
@@ -183,6 +205,18 @@
       </section>
 
       <section class="rules-section">
+        <h2>✦ Deluxe モード</h2>
+        <ul class="rules-list">
+          <li>ジョーカー（開始時★1個＋スコア報酬）に加え、<strong>コイン</strong>と<strong>4種のアイテム</strong>が使える拡張モードです（ハイスコアはClassicと別管理）。</li>
+          <li><strong>コイン＆レベルアップ</strong>：コインが置かれたマスのダイスを役で消去するとコインを1枚獲得。盤面のコインをすべて回収すると<strong>レベルアップ</strong>し、残りダイスが一掃され得点倍率が <strong>+0.25倍</strong>（×1.0 → ×1.25 → ×1.5…）に上昇、ボーナスコイン+1も獲得します。</li>
+          <li><strong>💣 ボム（2枚）</strong>：指定したダイス1個を爆破して消去します。</li>
+          <li><strong>💥 十字ボム（5枚）</strong>：指定マスと上下左右（最大5マス）のダイスを一気に爆破します。</li>
+          <li><strong>🔓 ロック解除（2枚）</strong>：ロック済みダイス1個をアンロックし、空きマスへの移動や他の未ロックダイスとの入れ替えが可能になります。</li>
+          <li><strong>✨ 十字解除（4枚）</strong>：指定マスと上下左右（最大5マス）のロックを一気に解除して自由に並べ替えられます。</li>
+        </ul>
+      </section>
+
+      <section class="rules-section">
         <h2>役・得点一覧</h2>
         <div class="table-wrap">
           <table class="combo-table">
@@ -212,6 +246,7 @@
       <h1 id="gameover-title">GAME OVER</h1>
     </div>
     <div class="modal-body gameover-body">
+      <p class="gameover-mode-badge" id="gameover-mode-badge">CLASSIC</p>
       <p class="gameover-new-best" id="gameover-new-best" hidden>NEW BEST SCORE!</p>
       <p class="gameover-auto-note" id="gameover-auto-note" hidden>🤖 全自動プレイ使用（手動BESTは保持されます）</p>
       <div class="gameover-score-wrap">

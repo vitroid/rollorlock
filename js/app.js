@@ -5,7 +5,9 @@
   const Sound = window.LockNRollSound;
   const Hint = window.LockNRollHint;
 
-  const BEST_SCORE_KEY = 'locknroll_best_score';
+  const BEST_SCORE_KEY_CLASSIC = 'locknroll_best_score';
+  const BEST_SCORE_KEY_DELUXE = 'locknroll_best_score_deluxe';
+  const MODE_STORAGE_KEY = 'locknroll_mode';
   const COLOR_SYMBOLS = {
     red: '●',
     blue: '▲',
@@ -26,6 +28,8 @@
     green: { main: '#4ade80', accent: '#10b981', glow: 'rgba(52, 211, 153, 0.9)' },
     yellow: { main: '#fef08a', accent: '#facc15', glow: 'rgba(250, 204, 21, 0.95)' },
     joker: { main: '#fde047', accent: '#c084fc', glow: 'rgba(192, 132, 252, 0.95)' },
+    bomb: { main: '#fb7185', accent: '#f97316', glow: 'rgba(249, 115, 22, 0.95)' },
+    unlock: { main: '#38bdf8', accent: '#7dd3fc', glow: 'rgba(56, 189, 248, 0.95)' },
   };
   const AUTO_SPEEDS = {
     normal: { placeDelay: 260, lockPause: 400, clearWait: CLEAR_ANIM_MS, nextTurnDelay: 300, sampleCount: 32 },
@@ -33,9 +37,11 @@
     turbo: { placeDelay: 0, lockPause: 20, clearWait: 35, nextTurnDelay: 20, sampleCount: 16 },
   };
 
-  let state = E.createGameState();
-  let bestScore = loadBestScore();
-  let selection = null; // { kind: 'tray', index } | { kind: 'joker' }
+  let gameMode = loadSavedMode();
+  let state = E.createGameState(Math.random, { mode: gameMode });
+  let bestScore = loadBestScore(gameMode);
+  let selection = null; // { kind: 'tray', index } | { kind: 'joker' } | { kind: 'board', index }
+  let activeItem = null; // 'bomb' | 'cross_bomb' | 'unlock_one' | 'unlock_cross' | null
   let isAnimating = false;
   let rollInIds = new Set();
   let hoveredGroupCells = null;
@@ -51,7 +57,10 @@
   let usedAutoInGame = false;
 
   // DOM references
+  const brandSubEl = document.getElementById('brand-sub');
+  const modeBtns = document.querySelectorAll('[data-mode]');
   const scoreValueEl = document.getElementById('score-value');
+  const bestLabelEl = document.getElementById('best-label');
   const bestValueEl = document.getElementById('best-value');
   const turnValueEl = document.getElementById('turn-value');
   const btnAuto = document.getElementById('btn-auto');
@@ -72,6 +81,12 @@
   const jokerProgressNumbersEl = document.getElementById('joker-progress-numbers');
   const jokerProgressBarEl = document.getElementById('joker-progressbar');
   const jokerProgressFillEl = document.getElementById('joker-progress-fill');
+  const deluxeBarEl = document.getElementById('deluxe-bar');
+  const deluxeLevelBadgeEl = document.getElementById('deluxe-level-badge');
+  const deluxeMultBadgeEl = document.getElementById('deluxe-mult-badge');
+  const deluxeBoardCoinsEl = document.getElementById('deluxe-board-coins');
+  const deluxeCoinsValueEl = document.getElementById('deluxe-coins-value');
+  const deluxeItemsEl = document.getElementById('deluxe-items');
   const boardFrameEl = document.getElementById('board-frame');
   const boardGridEl = document.getElementById('board-grid');
   const boardFxLayerEl = document.getElementById('board-fx-layer');
@@ -91,6 +106,7 @@
   const rulesDialog = document.getElementById('rules-dialog');
   const rulesComboTbody = document.getElementById('rules-combo-tbody');
   const gameoverDialog = document.getElementById('gameover-dialog');
+  const gameoverModeBadgeEl = document.getElementById('gameover-mode-badge');
   const gameoverNewBestEl = document.getElementById('gameover-new-best');
   const gameoverAutoNoteEl = document.getElementById('gameover-auto-note');
   const gameoverScoreEl = document.getElementById('gameover-score');
@@ -99,22 +115,48 @@
   const goClearedEl = document.getElementById('go-cleared');
   const goBestTurnEl = document.getElementById('go-best-turn');
 
-  function loadBestScore() {
+  function getBestScoreKey(mode) {
+    return mode === E.MODES.DELUXE ? BEST_SCORE_KEY_DELUXE : BEST_SCORE_KEY_CLASSIC;
+  }
+
+  function loadSavedMode() {
     try {
-      const raw = Number(localStorage.getItem(BEST_SCORE_KEY));
+      return localStorage.getItem(MODE_STORAGE_KEY) === E.MODES.DELUXE
+        ? E.MODES.DELUXE
+        : E.MODES.CLASSIC;
+    } catch (_) {
+      return E.MODES.CLASSIC;
+    }
+  }
+
+  function saveMode(mode) {
+    try {
+      localStorage.setItem(MODE_STORAGE_KEY, mode);
+    } catch (_) {
+      // ignore storage errors
+    }
+  }
+
+  function loadBestScore(mode = gameMode) {
+    try {
+      const raw = Number(localStorage.getItem(getBestScoreKey(mode)));
       return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
     } catch (_) {
       return 0;
     }
   }
 
-  function saveBestScore(val) {
+  function saveBestScore(val, mode = gameMode) {
     bestScore = val;
     try {
-      localStorage.setItem(BEST_SCORE_KEY, String(val));
+      localStorage.setItem(getBestScoreKey(mode), String(val));
     } catch (_) {
       // ignore storage errors
     }
+  }
+
+  function formatMultiplier(mult) {
+    return `×${mult.toFixed(2).replace(/\.00$/, '.0').replace(/(\.\d)0$/, '$1')}`;
   }
 
   function showToast(msg, duration = 2000) {
@@ -138,13 +180,22 @@
       }
     } else {
       el.classList.add(`die-${die.color}`);
-      el.setAttribute('aria-label', `${COLOR_LABELS[die.color]}の${die.value}`);
+      const baseLabel = `${COLOR_LABELS[die.color]}の${die.value}`;
+      el.setAttribute(
+        'aria-label',
+        options.itemUnlocked ? `${baseLabel}（ロック解除中・移動可能）` : baseLabel
+      );
     }
 
     if (options.locked) {
       el.classList.add('is-locked');
+    } else if (options.itemUnlocked) {
+      el.classList.add('is-item-unlocked');
     } else if (options.unlocked) {
       el.classList.add('is-unlocked');
+    }
+    if (options.boardSelected) {
+      el.classList.add('is-board-selected');
     }
     if (options.selected) {
       el.classList.add('selected');
@@ -167,6 +218,12 @@
       ov.setAttribute('aria-hidden', 'true');
       ov.textContent = '上書';
       el.appendChild(ov);
+    } else if (options.itemUnlocked) {
+      const ub = document.createElement('span');
+      ub.className = 'die-unlock-badge';
+      ub.setAttribute('aria-hidden', 'true');
+      ub.textContent = '🔓';
+      el.appendChild(ub);
     }
 
     const val = document.createElement('span');
@@ -178,11 +235,24 @@
   }
 
   function ensureValidSelection() {
+    if (activeItem) {
+      if (!E.canUseDeluxeItem(state, activeItem)) {
+        activeItem = null;
+      } else {
+        selection = null;
+        return;
+      }
+    }
     if (selection) {
       if (selection.kind === 'joker' && state.jokers <= 0) {
         selection = null;
       } else if (selection.kind === 'tray' && selection.index >= state.tray.length) {
         selection = null;
+      } else if (selection.kind === 'board') {
+        const d = state.board[selection.index];
+        if (!d || d.locked || !d.unlockedByItem) {
+          selection = null;
+        }
       }
     }
     if (!selection) {
@@ -289,10 +359,34 @@
     });
   }
 
+  function setItemPreviewCells(indices, kind) {
+    const cells = boardGridEl.querySelectorAll('.board-cell');
+    const idxSet = indices ? new Set(indices) : null;
+    cells.forEach((cellEl, idx) => {
+      const hit = Boolean(idxSet && idxSet.has(idx));
+      cellEl.classList.toggle('item-preview-bomb', hit && kind === 'bomb');
+      cellEl.classList.toggle('item-preview-unlock', hit && kind === 'unlock');
+    });
+  }
+
   function render() {
     ensureValidSelection();
 
-    // Header stats
+    const isDeluxe = state.mode === E.MODES.DELUXE;
+
+    // Mode toggle & header stats
+    modeBtns.forEach((btn) => {
+      const isActive = btn.dataset.mode === state.mode;
+      btn.classList.toggle('is-active', isActive);
+      btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    });
+    if (brandSubEl) {
+      brandSubEl.textContent = isDeluxe ? '✦ DELUXE — COINS & ITEMS' : '4×4 DICE PUZZLE';
+    }
+    if (bestLabelEl) {
+      bestLabelEl.textContent = isDeluxe ? 'DX BEST' : 'BEST';
+    }
+
     scoreValueEl.textContent = String(state.score);
     bestValueEl.textContent = String(usedAutoInGame ? bestScore : Math.max(bestScore, state.score));
     turnValueEl.textContent = String(state.turn);
@@ -367,30 +461,128 @@
     jokerProgressBarEl.setAttribute('aria-valuenow', String(pct));
     jokerProgressFillEl.style.width = `${pct}%`;
 
+    // Deluxe bar (level, multiplier, coins, and items)
+    if (deluxeBarEl) {
+      deluxeBarEl.hidden = !isDeluxe;
+      if (isDeluxe) {
+        deluxeLevelBadgeEl.textContent = `LV.${state.level}`;
+        deluxeMultBadgeEl.textContent = formatMultiplier(E.getLevelMultiplier(state));
+        deluxeBoardCoinsEl.textContent = `盤面コイン残 ${E.countRemainingCoins(state.coinCells)}`;
+        deluxeCoinsValueEl.textContent = String(state.coins);
+
+        deluxeItemsEl.innerHTML = '';
+        E.DELUXE_ITEMS.forEach((item) => {
+          const isActive = activeItem === item.id;
+          const usable = E.canUseDeluxeItem(state, item.id);
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `deluxe-item-btn${isActive ? ' is-active' : ''}`;
+          btn.dataset.itemId = item.id;
+          btn.dataset.itemKind = item.kind;
+          btn.disabled = !usable || isAnimating || autoRunning;
+          btn.title = `${item.name}（コイン${item.cost}枚）: ${item.description}`;
+          btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+          btn.setAttribute('aria-label', `${item.name} コイン${item.cost}枚 ${item.description}`);
+
+          const top = document.createElement('span');
+          top.className = 'deluxe-item-top';
+          top.textContent = `${item.icon} ${item.shortName}`;
+
+          const cost = document.createElement('span');
+          cost.className = 'deluxe-item-cost';
+          const pip = document.createElement('span');
+          pip.className = 'coin-pip';
+          pip.setAttribute('aria-hidden', 'true');
+          const costNum = document.createElement('span');
+          costNum.textContent = String(item.cost);
+          cost.append(pip, costNum);
+
+          btn.append(top, cost);
+          bindResponsiveButton(btn, () => toggleDeluxeItem(item.id));
+          deluxeItemsEl.appendChild(btn);
+        });
+      }
+    }
+
     btnHint.disabled = state.gameOver || isAnimating || autoRunning;
     btnHint.setAttribute('aria-pressed', activeHint ? 'true' : 'false');
     btnHint.setAttribute('aria-label', activeHint ? 'ヒントを隠す' : 'ヒントを表示');
 
     // Board
-    const jokerSelected = Boolean(selection && selection.kind === 'joker' && state.jokers > 0);
+    const activeItemObj = activeItem ? E.DELUXE_ITEM_BY_ID[activeItem] : null;
+    const jokerSelected = Boolean(!activeItemObj && selection && selection.kind === 'joker' && state.jokers > 0);
     boardGridEl.innerHTML = '';
     for (let i = 0; i < E.BOARD_CELLS; i++) {
       const cellData = state.board[i];
       const cellEl = document.createElement('div');
+      const hasCoin = isDeluxe && Boolean(state.coinCells && state.coinCells[i]);
       const isJokerTarget = jokerSelected && (!cellData || !cellData.isJoker);
-      const hintInfo = hintByCell.get(i) || null;
+      const hintInfo = !activeItemObj ? hintByCell.get(i) || null : null;
       const isEmptyHint = Boolean(!cellData && hintInfo);
       const isOverlayHint = Boolean(cellData && hintInfo && hintInfo.isJoker);
-      cellEl.className = `board-cell ${cellData ? 'is-occupied' : 'is-empty'}${isJokerTarget ? ' joker-target' : ''}${isEmptyHint ? ' is-hint-target' : ''}${isOverlayHint ? ' is-hint-joker-overlay' : ''}`;
+
+      let isValidItemTarget = false;
+      if (activeItemObj) {
+        const affected = E.getItemTargetCells(activeItemObj.id, i);
+        if (activeItemObj.kind === 'bomb') {
+          isValidItemTarget = affected.some((idx) => state.board[idx] !== null);
+        } else if (activeItemObj.kind === 'unlock') {
+          isValidItemTarget = affected.some((idx) => state.board[idx] !== null && state.board[idx].locked);
+        }
+      }
+
+      const itemTargetClass = isValidItemTarget
+        ? activeItemObj.kind === 'bomb'
+          ? ' item-target-bomb'
+          : ' item-target-unlock'
+        : '';
+
+      cellEl.className = `board-cell ${cellData ? 'is-occupied' : 'is-empty'}${hasCoin ? ' has-coin' : ''}${itemTargetClass}${isJokerTarget ? ' joker-target' : ''}${isEmptyHint ? ' is-hint-target' : ''}${isOverlayHint ? ' is-hint-joker-overlay' : ''}`;
       cellEl.dataset.cellIndex = String(i);
       cellEl.setAttribute('role', 'gridcell');
 
-      if (!cellData) {
+      if (hasCoin && !cellData) {
+        const coinMarker = document.createElement('span');
+        coinMarker.className = 'cell-coin-marker';
+        coinMarker.setAttribute('aria-hidden', 'true');
+        coinMarker.textContent = '✦';
+        cellEl.appendChild(coinMarker);
+      }
+
+      if (activeItemObj) {
+        if (cellData) {
+          const isItemUnlocked = !cellData.locked && Boolean(cellData.unlockedByItem);
+          const dieEl = createDieElement(cellData, {
+            locked: cellData.locked,
+            unlocked: !cellData.locked && !isItemUnlocked,
+            itemUnlocked: isItemUnlocked,
+          });
+          cellEl.appendChild(dieEl);
+          if (hasCoin) {
+            const coinBadge = document.createElement('span');
+            coinBadge.className = 'cell-coin-badge';
+            coinBadge.setAttribute('aria-hidden', 'true');
+            cellEl.appendChild(coinBadge);
+          }
+        }
+        if (isValidItemTarget) {
+          cellEl.setAttribute('aria-label', `マス ${i + 1}に${activeItemObj.name}を使用`);
+          cellEl.addEventListener('click', () => handleDeluxeItemCellClick(i));
+          cellEl.addEventListener('pointerenter', () =>
+            setItemPreviewCells(E.getItemTargetCells(activeItemObj.id, i), activeItemObj.kind)
+          );
+          cellEl.addEventListener('pointerleave', () => setItemPreviewCells(null));
+        } else {
+          cellEl.setAttribute('aria-label', `マス ${i + 1}`);
+        }
+      } else if (!cellData) {
         const labelText = hintInfo
           ? hintInfo.isJoker
             ? `空きマス ${i + 1}（ヒント${hintInfo.step}: ジョーカー）`
             : `空きマス ${i + 1}（ヒント${hintInfo.step}: ${COLOR_LABELS[hintInfo.die.color]}の${hintInfo.die.value}）`
-          : `空きマス ${i + 1}`;
+          : hasCoin
+            ? `コイン付き空きマス ${i + 1}`
+            : `空きマス ${i + 1}`;
         cellEl.setAttribute('aria-label', labelText);
         if (hintInfo) {
           const ghostEl = createDieElement(hintInfo.die, {});
@@ -404,9 +596,13 @@
         }
         cellEl.addEventListener('click', () => handleEmptyCellClick(i));
       } else {
+        const isItemUnlocked = !cellData.locked && Boolean(cellData.unlockedByItem);
+        const isBoardSelected = Boolean(selection && selection.kind === 'board' && selection.index === i);
         const dieEl = createDieElement(cellData, {
           locked: cellData.locked,
-          unlocked: !cellData.locked,
+          unlocked: !cellData.locked && !isItemUnlocked,
+          itemUnlocked: isItemUnlocked,
+          boardSelected: isBoardSelected,
         });
         if (!cellData.locked) {
           dieEl.addEventListener('pointerdown', (e) =>
@@ -416,6 +612,12 @@
           dieEl.addEventListener('click', () => handleEmptyCellClick(i));
         }
         cellEl.appendChild(dieEl);
+        if (hasCoin) {
+          const coinBadge = document.createElement('span');
+          coinBadge.className = 'cell-coin-badge';
+          coinBadge.setAttribute('aria-hidden', 'true');
+          cellEl.appendChild(coinBadge);
+        }
         if (isOverlayHint) {
           const ov = document.createElement('div');
           ov.className = 'hint-joker-overlay';
@@ -519,8 +721,19 @@
         previewChipsEl.appendChild(chip);
       });
 
-      const total = preview.totalPoints + (preview.isAllClear ? E.ALL_CLEAR_BONUS : 0);
-      previewTotalEl.textContent = `+${total}点${preview.isAllClear ? ' ★全消去' : ''}`;
+      const mult = E.getLevelMultiplier(state);
+      const total =
+        Math.round(preview.totalPoints * mult) +
+        (preview.isAllClear ? Math.round(E.ALL_CLEAR_BONUS * mult) : 0);
+      let previewCoins = 0;
+      if (isDeluxe && state.coinCells) {
+        preview.clearedIndices.forEach((idx) => {
+          if (state.coinCells[idx]) previewCoins++;
+        });
+      }
+      const multSuffix = mult > 1 ? ` (${formatMultiplier(mult)})` : '';
+      const coinSuffix = previewCoins > 0 ? ` 🪙+${previewCoins}` : '';
+      previewTotalEl.textContent = `+${total}点${multSuffix}${coinSuffix}${preview.isAllClear ? ' ★全消去' : ''}`;
     }
 
     // Tray
@@ -567,20 +780,47 @@
 
     // Action buttons & hint
     const unlockedCount = E.countUnlockedDice(state.board);
+    const returnableCount = E.countReturnableDice(state.board);
     const emptyCount = E.countEmptyCells(state.board);
     const ready = E.canLockAndRoll(state);
+    const canJokerRescue = state.jokers > 0 && E.hasNonJokerOnBoard(state.board);
+    const canItemRescue =
+      isDeluxe &&
+      (E.canUseDeluxeItem(state, 'bomb') ||
+        E.canUseDeluxeItem(state, 'cross_bomb') ||
+        E.canUseDeluxeItem(state, 'unlock_cross'));
 
-    btnResetTurn.disabled = unlockedCount === 0 || state.gameOver || isAnimating || autoRunning;
+    btnResetTurn.disabled = returnableCount === 0 || state.gameOver || isAnimating || autoRunning;
     btnLockRoll.disabled = !ready || isAnimating || autoRunning;
     btnLockRoll.classList.remove('is-partial');
 
     if (state.gameOver) {
       btnLockRoll.textContent = 'GAME OVER';
       trayHintEl.textContent = 'リトライで再挑戦できます';
+    } else if (activeItemObj) {
+      btnLockRoll.textContent = ready ? (state.tray.length > 0 ? `ロック（残り${state.tray.length}個）` : '確定＆ロール') : 'アイテム対象を選択';
+      if (ready && state.tray.length > 0) btnLockRoll.classList.add('is-partial');
+      trayHintEl.textContent = `${activeItemObj.icon} ${activeItemObj.name}：対象マスをタップ（再タップで解除）`;
+    } else if (selection && selection.kind === 'board') {
+      if (ready && state.tray.length > 0) {
+        btnLockRoll.classList.add('is-partial');
+        btnLockRoll.textContent = `ロック（残り${state.tray.length}個）`;
+      } else {
+        btnLockRoll.textContent = ready ? '確定＆ロール' : 'ダイスを配置';
+      }
+      trayHintEl.textContent = '🔓 解除ダイス選択中：空きマスへ移動、または他の未確定ダイスと入替';
     } else if (unlockedCount === 0) {
-      if (emptyCount === 0 && state.jokers > 0 && E.hasNonJokerOnBoard(state.board)) {
-        btnLockRoll.textContent = '★を重ねて配置';
-        trayHintEl.textContent = '盤面満杯！ジョーカーを既存ダイスに重ねられます';
+      if (emptyCount === 0 && (canJokerRescue || canItemRescue)) {
+        if (canJokerRescue && canItemRescue) {
+          btnLockRoll.textContent = '★ / アイテムで救済';
+          trayHintEl.textContent = '盤面満杯！★またはボム／十字解除でスペースを作れます';
+        } else if (canJokerRescue) {
+          btnLockRoll.textContent = '★を重ねて配置';
+          trayHintEl.textContent = '盤面満杯！ジョーカーを既存ダイスに重ねられます';
+        } else {
+          btnLockRoll.textContent = 'アイテムを使用';
+          trayHintEl.textContent = '盤面満杯！ボムや十字解除アイテムで危機を脱出できます';
+        }
       } else {
         btnLockRoll.textContent = 'ダイスを配置';
         trayHintEl.textContent = '1個以上置くとロック可能（タップ／ドラッグ）';
@@ -687,6 +927,47 @@
     return { ok: false };
   }
 
+  function tryAutoDeluxeRescue() {
+    if (state.mode !== E.MODES.DELUXE || state.gameOver) return false;
+    const itemOrder = ['cross_bomb', 'bomb'];
+    for (let k = 0; k < itemOrder.length; k++) {
+      const itemId = itemOrder[k];
+      if (!E.canUseDeluxeItem(state, itemId)) continue;
+      let bestCell = -1;
+      let bestScore = -1;
+      for (let i = 0; i < E.BOARD_CELLS; i++) {
+        const affected = E.getItemTargetCells(itemId, i);
+        const hitDice = affected.filter((idx) => state.board[idx] !== null);
+        if (hitDice.length === 0) continue;
+        // Prefer hitting more dice and avoid wasting coin cells if tied
+        const nonCoinCount = hitDice.filter((idx) => !state.coinCells || !state.coinCells[idx]).length;
+        const score = hitDice.length * 10 + nonCoinCount;
+        if (score > bestScore) {
+          bestScore = score;
+          bestCell = i;
+        }
+      }
+      if (bestCell >= 0) {
+        const cells = boardGridEl.querySelectorAll('.board-cell');
+        const res = E.useDeluxeItem(state, itemId, bestCell);
+        if (res.ok) {
+          const isTurbo = autoSpeed === 'turbo';
+          if (!isTurbo) {
+            spawnBombEffects(res.blasted, cells);
+            Sound.bomb();
+          }
+          if (res.didRoll) {
+            rollInIds = isTurbo ? new Set() : new Set(res.rolledDice.map((d) => d.id));
+          }
+          autoStatusText = `🤖 ${E.DELUXE_ITEM_BY_ID[itemId].icon} ${E.DELUXE_ITEM_BY_ID[itemId].shortName}で盤面救済`;
+          render();
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function runAutoStep() {
     clearAutoTimer();
     if (!autoRunning) return;
@@ -707,6 +988,8 @@
     if (!hint || !hint.ok) {
       if (E.canLockAndRoll(state)) {
         handleLockAndRoll();
+      } else if (tryAutoDeluxeRescue()) {
+        autoTimer = setTimeout(runAutoStep, cfg.nextTurnDelay);
       } else {
         stopAutoPlay();
         showToast('自動プレイを終了しました', 1800);
@@ -747,6 +1030,7 @@
   function startAutoPlay() {
     Sound.unlock();
     if (state.gameOver || isAnimating) return;
+    activeItem = null;
     clearHint();
     autoRunning = true;
     usedAutoInGame = true;
@@ -771,11 +1055,82 @@
     });
   }
 
+  function switchMode(nextMode) {
+    Sound.unlock();
+    if (nextMode !== E.MODES.CLASSIC && nextMode !== E.MODES.DELUXE) return;
+    if (nextMode === gameMode || isAnimating) return;
+    stopAutoPlay();
+    if (state.score > 0 && !state.gameOver) {
+      if (!window.confirm('モードを切り替えると現在のゲームは終了します。切り替えますか？')) {
+        return;
+      }
+    }
+    gameMode = nextMode;
+    saveMode(gameMode);
+    bestScore = loadBestScore(gameMode);
+    restartGame();
+  }
+
+  function toggleDeluxeItem(itemId) {
+    Sound.unlock();
+    if (state.gameOver || isAnimating || autoRunning) return;
+    if (activeItem === itemId) {
+      activeItem = null;
+      Sound.select();
+      render();
+      return;
+    }
+    if (!E.canUseDeluxeItem(state, itemId)) return;
+    clearHint();
+    activeItem = itemId;
+    selection = null;
+    Sound.select();
+    render();
+  }
+
+  function handleDeluxeItemCellClick(cellIndex) {
+    Sound.unlock();
+    if (!activeItem || state.gameOver || isAnimating || autoRunning) return;
+
+    const itemId = activeItem;
+    const item = E.DELUXE_ITEM_BY_ID[itemId];
+    const cells = boardGridEl.querySelectorAll('.board-cell');
+    const res = E.useDeluxeItem(state, itemId, cellIndex);
+    if (!res.ok) return;
+
+    activeItem = null;
+    clearHint();
+
+    if (res.kind === 'bomb') {
+      spawnBombEffects(res.blasted, cells);
+      Sound.bomb();
+      if (res.didRoll) {
+        rollInIds = new Set(res.rolledDice.map((d) => d.id));
+      }
+      selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
+      showToast(
+        `${item.icon} ${res.blasted.length}個を爆破！${res.didRoll ? ' 次のロールへ' : ''}`,
+        1800
+      );
+    } else if (res.kind === 'unlock') {
+      spawnUnlockEffects(res.unlockedIndices, cells);
+      Sound.unlockItem();
+      const firstIdx = res.unlockedIndices.includes(cellIndex)
+        ? cellIndex
+        : res.unlockedIndices[0];
+      selection = { kind: 'board', index: firstIdx };
+      showToast(`${item.icon} ${res.unlockedIndices.length}個のロック解除！移動・入替できます`, 2200);
+    }
+
+    render();
+  }
+
   function selectSource(source) {
     Sound.unlock();
     if (state.gameOver || isAnimating || autoRunning) return;
     if (source.kind === 'joker' && state.jokers <= 0) return;
     if (source.kind === 'tray' && source.index >= state.tray.length) return;
+    activeItem = null;
     if (selection && selection.kind === source.kind && selection.index === source.index) {
       selection = null;
     } else {
@@ -792,6 +1147,7 @@
   function toggleHint() {
     Sound.unlock();
     if (state.gameOver || isAnimating || autoRunning) return;
+    activeItem = null;
     if (activeHint) {
       clearHint();
       render();
@@ -806,7 +1162,12 @@
       if (res.reason === 'all_placed') {
         showToast('手札はすべて配置済みです', 1800);
       } else if (res.reason === 'board_full') {
-        showToast('空きマスがありません（★を重ねてください）', 2200);
+        showToast(
+          state.mode === E.MODES.DELUXE
+            ? '空きマスがありません（★またはボム等でスペースを作れます）'
+            : '空きマスがありません（★を重ねてください）',
+          2200
+        );
       } else {
         showToast('ヒントを計算できませんでした', 1800);
       }
@@ -843,6 +1204,14 @@
         Sound.place();
         render();
       }
+    } else if (selection.kind === 'board') {
+      res = E.moveUnlockedDie(state, selection.index, cellIndex);
+      if (res.ok) {
+        clearHint();
+        selection = null;
+        Sound.place();
+        render();
+      }
     }
   }
 
@@ -860,6 +1229,30 @@
         render();
         return;
       }
+    }
+
+    if (selection && selection.kind === 'board') {
+      if (selection.index === cellIndex) {
+        selection = null;
+        Sound.select();
+        render();
+        return;
+      }
+      const moveRes = E.moveUnlockedDie(state, selection.index, cellIndex);
+      if (moveRes.ok) {
+        clearHint();
+        selection = null;
+        Sound.place();
+        render();
+        return;
+      }
+    }
+
+    if (target && target.unlockedByItem) {
+      selection = { kind: 'board', index: cellIndex };
+      Sound.select();
+      render();
+      return;
     }
 
     const res = E.returnUnlockedDie(state, cellIndex);
@@ -999,6 +1392,7 @@
         if (source.kind === 'tray') {
           const res = E.placeTrayDie(state, source.index, toIdx);
           if (res.ok) {
+            activeItem = null;
             clearHint();
             Sound.place();
             selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
@@ -1007,6 +1401,7 @@
         } else if (source.kind === 'joker') {
           const res = E.placeJoker(state, toIdx);
           if (res.ok) {
+            activeItem = null;
             clearHint();
             Sound.place();
             selection = null;
@@ -1016,12 +1411,16 @@
           const res = E.moveUnlockedDie(state, source.index, toIdx);
           if (res.ok) {
             clearHint();
+            if (selection && selection.kind === 'board') selection = null;
             Sound.place();
             render();
           }
         }
       } else if (source.kind === 'board' && isOverTrayOrOutsideBoard(upEvent.clientX, upEvent.clientY)) {
-        handleUnlockedBoardTap(source.index);
+        const draggedDie = state.board[source.index];
+        if (draggedDie && !draggedDie.unlockedByItem) {
+          handleUnlockedBoardTap(source.index);
+        }
       }
     };
 
@@ -1049,12 +1448,14 @@
 
   function pushHistory(turnNumber, summary) {
     const names = summary.evalResult.matches.map((m) => m.combo.shortName);
-    if (summary.isAllClear) names.push('ALL CLEAR +250');
+    if (summary.isAllClear) names.push(`ALL CLEAR +${summary.allClearBonus || E.ALL_CLEAR_BONUS}`);
     if (summary.maxJokerBonusCount > 0) names.push(`★MAX +${summary.maxJokerBonusCount * E.MAX_JOKER_BONUS}`);
+    if (summary.coinsCollected > 0) names.push(`🪙+${summary.coinsCollected}`);
+    if (summary.leveledUp) names.push(`LV.${summary.newLevel} UP`);
     historyEntries.unshift({
       turn: summary.didRoll ? `${turnNumber}` : `${turnNumber} (途中)`,
       points: summary.turnPoints,
-      hasPrime: summary.evalResult.clearedIndices.size > 0 || summary.isAllClear,
+      hasPrime: summary.evalResult.clearedIndices.size > 0 || summary.isAllClear || summary.leveledUp,
       summary: names.length > 0 ? names.join(' / ') : '役なし（ロック）',
     });
     if (historyEntries.length > 25) historyEntries.pop();
@@ -1245,9 +1646,11 @@
 
     // 5. Grand ALL CLEAR banner + golden fountain
     if (preEval.isAllClear) {
+      const mult = E.getLevelMultiplier(state);
+      const allClearPts = Math.round(E.ALL_CLEAR_BONUS * mult);
       const banner = document.createElement('div');
       banner.className = 'fx-all-clear-banner';
-      banner.textContent = `★ ALL CLEAR! +${E.ALL_CLEAR_BONUS} ★`;
+      banner.textContent = `★ ALL CLEAR! +${allClearPts} ★`;
       boardFxLayerEl.appendChild(banner);
       setTimeout(() => banner.remove(), 1320);
 
@@ -1269,10 +1672,120 @@
     }
   }
 
+  function getCellCenterInFrame(cells, idx) {
+    if (!boardFrameEl) return { x: 0, y: 0 };
+    const frameRect = boardFrameEl.getBoundingClientRect();
+    const el = cells && cells[idx];
+    if (!el) return { x: frameRect.width / 2, y: frameRect.height / 2 };
+    const r = el.getBoundingClientRect();
+    return {
+      x: r.left - frameRect.left + r.width / 2,
+      y: r.top - frameRect.top + r.height / 2,
+    };
+  }
+
+  function spawnBombEffects(blasted, cells) {
+    if (!boardFrameEl || !boardFxLayerEl || prefersReducedMotion()) return;
+    triggerBoardBurst('is-clear-mega', 680);
+    blasted.forEach(({ cellIndex }, order) => {
+      const { x, y } = getCellCenterInFrame(cells, cellIndex);
+      const delayMs = Math.min(order * 28, 120);
+
+      const ring = document.createElement('span');
+      ring.className = 'fx-ring';
+      ring.style.left = `${x.toFixed(1)}px`;
+      ring.style.top = `${y.toFixed(1)}px`;
+      ring.style.setProperty('--fx-color', DIE_FX_COLORS.bomb.main);
+      ring.style.setProperty('--fx-glow', DIE_FX_COLORS.bomb.glow);
+      ring.style.setProperty('--fx-delay', `${delayMs}ms`);
+      boardFxLayerEl.appendChild(ring);
+      setTimeout(() => ring.remove(), delayMs + 600);
+
+      const flash = document.createElement('span');
+      flash.className = 'fx-flash';
+      flash.style.left = `${x.toFixed(1)}px`;
+      flash.style.top = `${y.toFixed(1)}px`;
+      flash.style.setProperty('--fx-glow', DIE_FX_COLORS.bomb.glow);
+      flash.style.setProperty('--fx-delay', `${delayMs}ms`);
+      boardFxLayerEl.appendChild(flash);
+      setTimeout(() => flash.remove(), delayMs + 420);
+
+      for (let k = 0; k < 11; k++) {
+        spawnParticle(x, y, DIE_FX_COLORS.bomb, delayMs + Math.round(Math.random() * 50), 1.15);
+      }
+    });
+  }
+
+  function spawnUnlockEffects(unlockedIndices, cells) {
+    if (!boardFrameEl || !boardFxLayerEl || prefersReducedMotion()) return;
+    unlockedIndices.forEach((idx, order) => {
+      const { x, y } = getCellCenterInFrame(cells, idx);
+      const delayMs = Math.min(order * 28, 120);
+
+      const ring = document.createElement('span');
+      ring.className = 'fx-ring';
+      ring.style.left = `${x.toFixed(1)}px`;
+      ring.style.top = `${y.toFixed(1)}px`;
+      ring.style.setProperty('--fx-color', DIE_FX_COLORS.unlock.main);
+      ring.style.setProperty('--fx-glow', DIE_FX_COLORS.unlock.glow);
+      ring.style.setProperty('--fx-delay', `${delayMs}ms`);
+      boardFxLayerEl.appendChild(ring);
+      setTimeout(() => ring.remove(), delayMs + 580);
+
+      for (let k = 0; k < 7; k++) {
+        spawnParticle(x, y, DIE_FX_COLORS.unlock, delayMs + Math.round(Math.random() * 45), 0.9);
+      }
+    });
+  }
+
+  function spawnCoinPopups(collectedIndices, cells) {
+    if (!boardFrameEl || !boardFxLayerEl) return;
+    collectedIndices.forEach((idx, order) => {
+      const { x, y } = getCellCenterInFrame(cells, idx);
+      const pop = document.createElement('div');
+      pop.className = 'fx-coin-pop';
+      pop.textContent = '+1 🪙';
+      pop.style.left = `${x.toFixed(1)}px`;
+      pop.style.top = `${Math.max(22, y - 10).toFixed(1)}px`;
+      pop.style.animationDelay = `${Math.min(order * 65, 220)}ms`;
+      boardFxLayerEl.appendChild(pop);
+      setTimeout(() => pop.remove(), 1100 + order * 65);
+    });
+  }
+
+  function spawnLevelUpEffects(newLevel, mult) {
+    if (!boardFrameEl || !boardFxLayerEl) return;
+    const banner = document.createElement('div');
+    banner.className = 'fx-level-up-banner';
+    banner.textContent = `✦ LEVEL UP! LV.${newLevel} (${formatMultiplier(mult)}) ✦`;
+    boardFxLayerEl.appendChild(banner);
+    setTimeout(() => banner.remove(), 1420);
+
+    if (!prefersReducedMotion()) {
+      triggerBoardBurst('is-all-clear-burst', 900);
+      const frameRect = boardFrameEl.getBoundingClientRect();
+      const cx = frameRect.width / 2;
+      const cy = frameRect.height / 2;
+      const palettes = [
+        DIE_FX_COLORS.red,
+        DIE_FX_COLORS.blue,
+        DIE_FX_COLORS.green,
+        DIE_FX_COLORS.yellow,
+        DIE_FX_COLORS.joker,
+        DIE_FX_COLORS.unlock,
+      ];
+      for (let k = 0; k < 28; k++) {
+        const pal = palettes[k % palettes.length];
+        spawnParticle(cx, cy, pal, 30 + Math.round(Math.random() * 160), 1.65);
+      }
+    }
+  }
+
   function handleLockAndRoll() {
     Sound.unlock();
     if (isAnimating || !E.canLockAndRoll(state)) return;
 
+    activeItem = null;
     const currentTurn = state.turn;
     const preEval = E.evaluateBoard(state.board);
     const hasClears = preEval.clearedIndices.size > 0;
@@ -1288,8 +1801,9 @@
 
       const primeCount = preEval.matches.filter((m) => m.combo.clears).length;
       if (preEval.isAllClear) {
+        const allClearPts = Math.round(E.ALL_CLEAR_BONUS * E.getLevelMultiplier(state));
         Sound.allClear();
-        showToast(`ALL CLEAR! +${E.ALL_CLEAR_BONUS}点`, 2400);
+        showToast(`ALL CLEAR! +${allClearPts}点`, 2400);
       } else if (!(autoRunning && autoSpeed === 'turbo')) {
         Sound.clearPrime(primeCount);
       }
@@ -1315,6 +1829,7 @@
   }
 
   function finalizeLockAndRoll(turnNumber) {
+    const cellsBeforeRender = boardGridEl.querySelectorAll('.board-cell');
     const summary = E.lockAndRoll(state);
     if (!summary.ok) return;
 
@@ -1323,13 +1838,31 @@
     }
 
     const isTurboAuto = autoRunning && autoSpeed === 'turbo';
+    activeItem = null;
     clearHint();
     pushHistory(turnNumber, summary);
     rollInIds = isTurboAuto ? new Set() : new Set(summary.rolledDice.map((d) => d.id));
     selection = state.tray.length > 0 ? { kind: 'tray', index: 0 } : null;
     hoveredGroupCells = null;
 
-    if (summary.jokersEarned > 0) {
+    if (!isTurboAuto && summary.coinsCollected > 0) {
+      spawnCoinPopups(summary.collectedCoinIndices, cellsBeforeRender);
+      if (!summary.leveledUp) {
+        Sound.coin();
+      }
+    }
+
+    if (summary.leveledUp) {
+      const nextMult = E.getLevelMultiplier(state);
+      if (!isTurboAuto) {
+        spawnLevelUpEffects(summary.newLevel, nextMult);
+        Sound.levelUp();
+      }
+      showToast(
+        `✦ LEVEL UP! LV.${summary.newLevel}（倍率 ${formatMultiplier(nextMult)} / 🪙+${summary.levelBonusCoins}）`,
+        2800
+      );
+    } else if (summary.jokersEarned > 0) {
       Sound.jokerEarned();
       showToast(`ジョーカー ★ ×${summary.jokersEarned} 獲得！`, 2200);
     } else if (summary.maxJokerBonusCount > 0) {
@@ -1340,9 +1873,15 @@
       showToast(`+${summary.turnPoints}点`, 1200);
     }
 
-    if (summary.needsJokerRescue) {
+    if (summary.needsJokerRescue && summary.needsItemRescue) {
+      if (!isTurboAuto) Sound.score();
+      showToast('盤面満杯！★またはボム／十字解除で危機を脱出できます', 2800);
+    } else if (summary.needsJokerRescue) {
       if (!isTurboAuto) Sound.score();
       showToast('盤面満杯！ジョーカー(★)を重ねて消去できます', 2800);
+    } else if (summary.needsItemRescue) {
+      if (!isTurboAuto) Sound.score();
+      showToast('盤面満杯！ボムや十字解除アイテムで危機を脱出できます', 2800);
     } else if (summary.gameOver) {
       stopAutoPlay(true);
       Sound.gameOver();
@@ -1357,6 +1896,11 @@
   }
 
   function openGameOverDialog() {
+    const isDeluxe = state.mode === E.MODES.DELUXE;
+    if (gameoverModeBadgeEl) {
+      gameoverModeBadgeEl.textContent = isDeluxe ? `✦ DELUXE • LV.${state.level}` : 'CLASSIC';
+      gameoverModeBadgeEl.classList.toggle('is-deluxe', isDeluxe);
+    }
     const isNewBest = !usedAutoInGame && state.score > 0 && state.score >= bestScore;
     gameoverNewBestEl.hidden = !isNewBest;
     gameoverAutoNoteEl.hidden = !usedAutoInGame;
@@ -1372,7 +1916,8 @@
     Sound.unlock();
     stopAutoPlay(true);
     if (isAnimating) return;
-    state = E.createGameState();
+    state = E.createGameState(Math.random, { mode: gameMode });
+    activeItem = null;
     historyEntries = [];
     hoveredGroupCells = null;
     usedAutoInGame = false;
@@ -1404,6 +1949,10 @@
   }
 
   // Event listeners
+  modeBtns.forEach((btn) => {
+    bindResponsiveButton(btn, () => switchMode(btn.dataset.mode));
+  });
+
   btnAuto.addEventListener('click', toggleAutoPlay);
   btnAutoStop.addEventListener('click', () => stopAutoPlay());
   autoSpeedBtns.forEach((b) => {
@@ -1519,9 +2068,21 @@
       toggleAutoPlay();
       return;
     }
-    if (e.key === 'Escape' && autoRunning) {
-      stopAutoPlay();
-      return;
+    if (e.key === 'Escape') {
+      if (autoRunning) {
+        stopAutoPlay();
+        return;
+      }
+      if (activeItem) {
+        activeItem = null;
+        render();
+        return;
+      }
+      if (selection && selection.kind === 'board') {
+        selection = null;
+        render();
+        return;
+      }
     }
     if (autoRunning || isAnimating) return;
 

@@ -158,6 +158,31 @@
       });
     },
 
+    bomb() {
+      playNoiseClick(0, 0.16, 0.2, 650);
+      playTone(170, 0, 0.24, 'sawtooth', 0.14, 42);
+      playTone(95, 0.03, 0.28, 'triangle', 0.14, 38);
+    },
+
+    unlockItem() {
+      playTone(440, 0, 0.08, 'triangle', 0.1, 660);
+      playTone(659.25, 0.06, 0.14, 'sine', 0.11, 880);
+    },
+
+    coin() {
+      playTone(987.77, 0, 0.07, 'sine', 0.09);
+      playTone(1318.5, 0.055, 0.18, 'sine', 0.1);
+    },
+
+    levelUp() {
+      const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98, 2093.0];
+      notes.forEach((f, idx) => {
+        const t = idx * 0.055;
+        playTone(f, t, 0.42, 'triangle', 0.12);
+        playTone(f * 1.5, t + 0.02, 0.25, 'sine', 0.045);
+      });
+    },
+
     gameOver() {
       const notes = [392, 349.23, 329.63, 261.63];
       notes.forEach((f, idx) => {
